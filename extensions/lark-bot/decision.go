@@ -107,6 +107,7 @@ func (b *bot) onClick(ep *endpoint, event *callback.CardActionTriggerEvent) (*ca
 		return denied, nil
 	}
 	reply := denied
+	queued := false
 	err := b.store.db.Update(func(tx *bolt.Tx) error {
 		card, found, err := readRecord[cardRecord](tx, bucketCards, ref)
 		if err != nil || !found {
@@ -136,11 +137,15 @@ func (b *bot) onClick(ep *endpoint, event *callback.CardActionTriggerEvent) (*ca
 		}
 		reply = toast("info", decisionLabel("applying"))
 		pending.Option, pending.Next = option, now
+		queued = true
 		return putRecord(tx, bucketClicks, ref, pending)
 	})
 	if err != nil {
 		logFailure("无法保存卡片点击")
 		return toast("error", "暂时无法保存确认，请重试"), nil
+	}
+	if queued {
+		signal(b.clickWake)
 	}
 	return reply, nil
 }
@@ -174,7 +179,7 @@ func (b *bot) deliverDecision(a *session, ref string) error {
 		return err
 	}
 	if !found || card.BindingID != a.Binding.ID {
-		return b.finishCard(ref)
+		return b.finishCard(a, ref)
 	}
 	job, found, err := getRecord[clickJob](b.store, bucketClicks, ref)
 	if err != nil || !found || time.Now().Before(job.Next) {
@@ -195,7 +200,7 @@ func (b *bot) deliverDecision(a *session, ref string) error {
 					card.Receipt = decisionReceipt{State: "uncertain"}
 					break
 				}
-				return b.reschedule(ref, job)
+				return b.reschedule(a, ref, job)
 			}
 			switch receipt.State {
 			case "resolved", "expired", "uncertain", "applying":
@@ -206,7 +211,7 @@ func (b *bot) deliverDecision(a *session, ref string) error {
 		default:
 			return nil
 		}
-		if err := b.store.put(bucketCards, ref, card); err != nil {
+		if err := b.bindingPut(a, bucketCards, ref, card); err != nil {
 			return err
 		}
 	}
@@ -214,7 +219,7 @@ func (b *bot) deliverDecision(a *session, ref string) error {
 		return a.ctx.Err()
 	}
 	if card.Receipt.State == "applying" && job.Shown == "applying" {
-		return b.reschedule(ref, job)
+		return b.reschedule(a, ref, job)
 	}
 	content, err := renderDecision(a, card)
 	if err != nil {
@@ -227,22 +232,22 @@ func (b *bot) deliverDecision(a *session, ref string) error {
 		job.Shown = card.Receipt.State
 	}
 	if card.Receipt.State == "applying" || updateErr != nil && time.Now().Before(card.Decision.ExpiresAt.Add(cardUpdateWindow)) {
-		return b.reschedule(ref, job)
+		return b.reschedule(a, ref, job)
 	}
 	if updateErr != nil {
 		logFailure("确认卡更新重试已到期")
 	}
-	return b.finishCard(ref)
+	return b.finishCard(a, ref)
 }
 
-func (b *bot) reschedule(ref string, job clickJob) error {
+func (b *bot) reschedule(a *session, ref string, job clickJob) error {
 	job.Attempts++
 	job.Next = time.Now().Add(time.Second * time.Duration(1<<min(job.Attempts, 5)))
-	return b.store.put(bucketClicks, ref, job)
+	return b.bindingPut(a, bucketClicks, ref, job)
 }
 
-func (b *bot) finishCard(ref string) error {
-	return b.store.db.Update(func(tx *bolt.Tx) error {
+func (b *bot) finishCard(a *session, ref string) error {
+	return b.bindingWrite(a, func(tx *bolt.Tx) error {
 		if err := tx.Bucket([]byte(bucketClicks)).Delete([]byte(ref)); err != nil {
 			return err
 		}

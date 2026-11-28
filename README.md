@@ -11,9 +11,9 @@
 ```sh
 (cd extensions/lark-bot && go build ./... && go vet ./... && go test -race -count=1 ./...)
 python3 scripts/package.py --output dist
-(cd dist && sha256sum -c lark-bot-0.1.0.tar.gz.sha256)
+(cd dist && sha256sum -c lark-bot-0.1.1.tar.gz.sha256)
 ```
 
 包内包含 Linux amd64 和 macOS arm64 程序、扩展清单、图标和许可证。脚本生成压缩包、SHA-256 校验文件和市场索引。根目录的 `collie-marketplace.json` 记录待发布包的文件名、大小和 SHA-256。发布时先核对实际包与索引，再把包作为对应 Release 的附件。已发布版本使用固定校验值，更新时递增清单版本并重新生成索引。
 
-本地试用时，将压缩包解到运行 Collie 的电脑上的 `COLLIE_HOME/ext/lark-bot/pkg/0.1.0/`，让清单直接位于该目录内。在 Collie「接入」中打开扩展后参照配置说明进行配对。
+本地试用时，将压缩包解到运行 Collie 的电脑上的 `COLLIE_HOME/ext/lark-bot/pkg/0.1.1/`，让清单直接位于该目录内。在 Collie「接入」中打开扩展后参照配置说明进行配对。

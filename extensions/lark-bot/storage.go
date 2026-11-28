@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -17,6 +18,7 @@ const (
 	bucketSends  = "sends"
 	bucketCards  = "cards"
 	bucketClicks = "clicks"
+	bucketMeta   = "meta"
 	maxInbox     = 4096
 	maxClicks    = 1024
 )
@@ -37,7 +39,7 @@ func openStore(dir string) (*store, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{bucketInbox, bucketSeen, bucketChats, bucketSends, bucketCards, bucketClicks} {
+		for _, name := range append([]string{bucketMeta}, bindingBuckets...) {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
 				return err
 			}
@@ -103,4 +105,43 @@ func records[T any](s *store, bucket string) ([]entry[T], error) {
 
 func (s *store) remove(bucket, key string) error {
 	return s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte(bucket)).Delete([]byte(key)) })
+}
+
+var bindingBuckets = []string{bucketInbox, bucketSeen, bucketChats, bucketSends, bucketCards, bucketClicks}
+
+func (s *store) retainBinding(id string, preserveLegacy bool) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		meta := tx.Bucket([]byte(bucketMeta))
+		key := []byte("binding")
+		previous := meta.Get(key)
+		if previous != nil && string(previous) == id {
+			return nil
+		}
+		// Before the generation marker existed, the saved credentials were the
+		// only record of the live binding. Preserve its outbox on first upgrade.
+		if previous != nil || !preserveLegacy {
+			for _, name := range bindingBuckets {
+				if err := tx.DeleteBucket([]byte(name)); err != nil {
+					return err
+				}
+				if _, err := tx.CreateBucket([]byte(name)); err != nil {
+					return err
+				}
+			}
+		}
+		return meta.Put(key, []byte(id))
+	})
+}
+
+func (b *bot) bindingWrite(a *session, write func(*bolt.Tx) error) error {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.active != a {
+		return context.Canceled
+	}
+	return b.store.db.Update(write)
+}
+
+func (b *bot) bindingPut(a *session, bucket, key string, value any) error {
+	return b.bindingWrite(a, func(tx *bolt.Tx) error { return putRecord(tx, bucket, key, value) })
 }

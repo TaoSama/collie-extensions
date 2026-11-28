@@ -41,6 +41,7 @@ type platform interface {
 	listen(context.Context, func(*larkim.P2MessageReceiveV1) error, func(*callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error), func(bool))
 	send(context.Context, string, string, string, payload) (string, *rpcError)
 	update(context.Context, string, payload) *rpcError
+	upload(context.Context, attachment) (string, *rpcError)
 }
 
 type credentials struct {
@@ -79,10 +80,14 @@ type bot struct {
 
 	// Control operations can call out. Status and event handlers only take mu.
 	control     sync.Mutex
+	sends       sync.Map
+	inboxWake   chan struct{}
+	clickWake   chan struct{}
 	mu          sync.RWMutex
 	initialized bool
 	restoring   bool
 	startError  string
+	pairingHint string
 	store       *store
 	appID       string
 	decisions   bool
@@ -92,7 +97,7 @@ type bot struct {
 
 func newBot(host host, factory platformFactory) *bot {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &bot{host: host, factory: factory, ctx: ctx, cancel: cancel}
+	return &bot{host: host, factory: factory, ctx: ctx, cancel: cancel, inboxWake: make(chan struct{}, 1), clickWake: make(chan struct{}, 1)}
 }
 
 func (b *bot) close() {
@@ -180,13 +185,13 @@ func (b *bot) initialize(p initParams) (any, *rpcError) {
 	b.decisions = slices.Contains(p.Host.Capabilities, capDecision)
 	b.initialized, b.restoring = true, true
 	b.run(b.restore)
-	b.run(func() { b.work(b.deliverInbox) })
-	b.run(func() { b.work(b.deliverDecisions) })
-	b.run(func() { b.work(b.expirePairing) })
+	b.run(func() { b.work(b.inboxWake, b.deliverInbox) })
+	b.run(func() { b.work(b.clickWake, b.deliverDecisions) })
+	b.run(func() { b.work(nil, b.expirePairing) })
 	return initResult{1, extensionID, version}, nil
 }
 
-func (b *bot) work(tick func()) {
+func (b *bot) work(wake <-chan struct{}, tick func()) {
 	timer := time.NewTicker(workerInterval)
 	defer timer.Stop()
 	for {
@@ -195,7 +200,16 @@ func (b *bot) work(tick func()) {
 			return
 		case <-timer.C:
 			tick()
+		case <-wake:
+			tick()
 		}
+	}
+}
+
+func signal(wake chan<- struct{}) {
+	select {
+	case wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -212,6 +226,9 @@ func (b *bot) status() status {
 		return status{State: "not_signed_in", Detail: map[string]any{"phase": "正在恢复应用凭证"}}
 	}
 	if b.active == nil {
+		if b.pairingHint != "" {
+			return status{State: "not_signed_in", Error: b.pairingHint, Detail: map[string]any{"phase": b.pairingHint}}
+		}
 		if b.startError != "" {
 			return status{State: "error", Error: b.startError}
 		}
@@ -270,7 +287,7 @@ func (b *bot) installLocked(creds credentials, ep *endpoint) {
 		}
 	}
 	b.active = &session{credentials: creds, endpoint: ep, ctx: ctx, cancel: cancel}
-	b.startError = ""
+	b.startError, b.pairingHint = "", ""
 }
 
 func randomHex(size int) (string, error) {

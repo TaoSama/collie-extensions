@@ -174,6 +174,7 @@ func (b *bot) onMessage(ep *endpoint, event *larkim.P2MessageReceiveV1) error {
 		logFailure("无法持久保存飞书入站消息")
 		return errInboundWrite
 	}
+	signal(b.inboxWake)
 	return nil
 }
 

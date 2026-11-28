@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
@@ -120,11 +121,16 @@ func (sdk *sdkBot) listen(ctx context.Context, messageHandler func(*larkim.P2Mes
 	events.OnP2CardActionTrigger(func(_ context.Context, event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
 		return clickHandler(event)
 	})
-	wait := 2 * time.Second
+	wait := wsRetryStart
 	for ctx.Err() == nil {
+		var connected atomic.Bool
+		ready := func() {
+			connected.Store(true)
+			online(true)
+		}
 		client := larkws.NewClient(sdk.config.AppId, sdk.config.AppSecret, larkws.WithDomain(sdk.config.BaseUrl),
 			larkws.WithLogger(quietLogger{}), larkws.WithEventHandler(events), larkws.WithHttpClient(sdk.config.HttpClient),
-			larkws.WithOnReady(func() { online(true) }), larkws.WithOnReconnected(func() { online(true) }),
+			larkws.WithOnReady(ready), larkws.WithOnReconnected(ready),
 			larkws.WithOnDisconnected(func() { online(false) }), larkws.WithOnReconnecting(func() { online(false) }))
 		err := client.Start(ctx)
 		online(false)
@@ -134,20 +140,51 @@ func (sdk *sdkBot) listen(ctx context.Context, messageHandler func(*larkim.P2Mes
 		if err != nil {
 			logFailure("飞书长连接失败，稍后重试")
 		}
+		delay, next := wsBackoff(wait, connected.Load())
+		wait = next
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
-			wait = min(wait*2, time.Minute)
+		case <-time.After(delay):
 		}
 	}
 }
 
-func (sdk *sdkBot) send(ctx context.Context, chat, replyTo, uuid string, p payload) (string, *rpcError) {
-	token, err := sdk.tenantToken(ctx)
-	if err != nil {
-		return "", failure("not_ready", "飞书凭证暂不可用")
+const wsRetryStart = 2 * time.Second
+
+func wsBackoff(wait time.Duration, connected bool) (delay, next time.Duration) {
+	if connected {
+		wait = wsRetryStart
 	}
+	return wait, min(wait*2, time.Minute)
+}
+
+func expiredToken(code int) bool {
+	return code == 99991661 || code == 99991663 || code == 99991664
+}
+
+func (sdk *sdkBot) withTenant(ctx context.Context, call func(string) (string, *rpcError)) (string, *rpcError) {
+	for attempt := 0; attempt < 2; attempt++ {
+		token, err := sdk.tenantToken(ctx)
+		if err != nil {
+			return "", failure("not_ready", "飞书凭证暂不可用")
+		}
+		id, rpcErr := call(token)
+		if rpcErr == nil || rpcErr.Code != "token_expired" {
+			return id, rpcErr
+		}
+		sdk.invalidateToken(token)
+	}
+	return "", failure("not_ready", "飞书凭证暂不可用")
+}
+
+func (sdk *sdkBot) send(ctx context.Context, chat, replyTo, uuid string, p payload) (string, *rpcError) {
+	return sdk.withTenant(ctx, func(token string) (string, *rpcError) {
+		return sdk.sendWithToken(ctx, token, chat, replyTo, uuid, p)
+	})
+}
+
+func (sdk *sdkBot) sendWithToken(ctx context.Context, token, chat, replyTo, uuid string, p payload) (string, *rpcError) {
 	opt := larkcore.WithTenantAccessToken(token)
 	if replyTo != "" {
 		body := larkim.NewReplyMessageReqBodyBuilder().MsgType(p.kind).Content(p.content).Uuid(uuid).Build()
@@ -159,7 +196,7 @@ func (sdk *sdkBot) send(ctx context.Context, chat, replyTo, uuid string, p paylo
 		if resp.Data != nil {
 			id = get(resp.Data.MessageId)
 		}
-		return sdk.sendOutcome(token, resp.StatusCode, resp.Code, id)
+		return sendOutcome(resp.StatusCode, resp.Code, id)
 	}
 	body := larkim.NewCreateMessageReqBodyBuilder().ReceiveId(chat).MsgType(p.kind).Content(p.content).Uuid(uuid).Build()
 	resp, err := sdk.im.Message.Create(ctx, larkim.NewCreateMessageReqBuilder().ReceiveIdType("chat_id").Body(body).Build(), opt)
@@ -170,16 +207,15 @@ func (sdk *sdkBot) send(ctx context.Context, chat, replyTo, uuid string, p paylo
 	if resp.Data != nil {
 		id = get(resp.Data.MessageId)
 	}
-	return sdk.sendOutcome(token, resp.StatusCode, resp.Code, id)
+	return sendOutcome(resp.StatusCode, resp.Code, id)
 }
 
-func (sdk *sdkBot) sendOutcome(token string, httpStatus, code int, id string) (string, *rpcError) {
+func sendOutcome(httpStatus, code int, id string) (string, *rpcError) {
 	switch {
 	case httpStatus >= 200 && httpStatus < 300 && code == 0 && platformID(id, "om_"):
 		return id, nil
-	case code == 99991661 || code == 99991663 || code == 99991664:
-		sdk.invalidateToken(token)
-		return "", failure("not_ready", "飞书凭证需刷新")
+	case httpStatus >= 200 && httpStatus < 500 && expiredToken(code):
+		return "", failure("token_expired", "飞书凭证需刷新")
 	case httpStatus == http.StatusTooManyRequests || code == 230020:
 		return "", failure("not_ready", "飞书发信限频")
 	case httpStatus >= 500 || httpStatus < 200 || httpStatus >= 300 && httpStatus < 400 || code == 0 || code == 230049:
@@ -202,11 +238,52 @@ func (sdk *sdkBot) update(ctx context.Context, messageID string, p payload) *rpc
 	if err != nil {
 		return failure("not_ready", "无法更新飞书卡片")
 	}
-	if resp.Code == 99991661 || resp.Code == 99991663 || resp.Code == 99991664 {
+	if expiredToken(resp.Code) {
 		sdk.invalidateToken(token)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.Code != 0 {
 		return failure("not_ready", "飞书拒绝更新卡片")
 	}
 	return nil
+}
+
+func (sdk *sdkBot) upload(ctx context.Context, media attachment) (string, *rpcError) {
+	return sdk.withTenant(ctx, func(token string) (string, *rpcError) {
+		opt := larkcore.WithTenantAccessToken(token)
+		if media.kind == "image" {
+			body := larkim.NewCreateImageReqBodyBuilder().ImageType("message").Image(media.reader()).Build()
+			resp, err := sdk.im.Image.Create(ctx, larkim.NewCreateImageReqBuilder().Body(body).Build(), opt)
+			if err != nil {
+				return "", failure("not_ready", "暂时无法上传飞书图片")
+			}
+			var key string
+			if resp.Data != nil {
+				key = get(resp.Data.ImageKey)
+			}
+			return uploadOutcome(resp.StatusCode, resp.Code, key)
+		}
+		body := larkim.NewCreateFileReqBodyBuilder().FileType("stream").FileName(media.name).File(media.reader()).Build()
+		resp, err := sdk.im.File.Create(ctx, larkim.NewCreateFileReqBuilder().Body(body).Build(), opt)
+		if err != nil {
+			return "", failure("not_ready", "暂时无法上传飞书文件")
+		}
+		var key string
+		if resp.Data != nil {
+			key = get(resp.Data.FileKey)
+		}
+		return uploadOutcome(resp.StatusCode, resp.Code, key)
+	})
+}
+
+func uploadOutcome(status, code int, key string) (string, *rpcError) {
+	switch {
+	case status >= 200 && status < 300 && code == 0 && key != "":
+		return key, nil
+	case status >= 200 && status < 500 && expiredToken(code):
+		return "", failure("token_expired", "飞书凭证需刷新")
+	case status >= 500 || status == http.StatusTooManyRequests || code == 0:
+		return "", failure("not_ready", "飞书附件上传暂不可用")
+	default:
+		return "", failure("cannot_send", "飞书拒绝上传附件，请检查文件格式及应用权限")
+	}
 }

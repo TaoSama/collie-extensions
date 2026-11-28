@@ -30,19 +30,29 @@ type pairing struct {
 
 func (b *bot) restore() {
 	b.control.Lock()
-	defer b.control.Unlock()
-	defer b.notify("status", "outbox")
 	defer func() {
 		b.mu.Lock()
 		b.restoring = false
+		b.control.Unlock()
 		b.mu.Unlock()
+		b.notify("status", "outbox")
 	}()
 	creds, found, err := b.loadCredentials(b.ctx)
 	if err != nil {
 		b.setStartupError("无法读取机器人绑定，请重新配对")
 		return
 	}
+	if err := b.store.retainBinding(creds.Binding.ID, found); err != nil {
+		b.setStartupError("无法整理机器人绑定数据")
+		return
+	}
 	if !found {
+		return
+	}
+	if b.appID != "" && b.appID != creds.AppID {
+		b.mu.Lock()
+		b.pairingHint = "App ID 已变更，请重新登录并配对"
+		b.mu.Unlock()
 		return
 	}
 	// The saved binding came from a verified pairing. OpenAPI and the socket
@@ -52,6 +62,8 @@ func (b *bot) restore() {
 	b.installLocked(creds, ep)
 	b.mu.Unlock()
 	b.listen(ep)
+	signal(b.inboxWake)
+	signal(b.clickWake)
 }
 
 func (b *bot) loadCredentials(ctx context.Context) (credentials, bool, error) {
@@ -107,7 +119,15 @@ func (b *bot) login(ctx context.Context, req loginParams) (loginStep, *rpcError)
 	if !b.control.TryLock() {
 		return loginStep{}, failure("not_ready", "接入操作进行中")
 	}
-	defer b.control.Unlock()
+	var committed, attempted bool
+	defer func() {
+		b.control.Unlock()
+		if committed {
+			b.notify("status", "outbox")
+		} else if attempted {
+			b.notify("status")
+		}
+	}()
 	b.mu.Lock()
 	p := b.pairing
 	if req.Step == "" {
@@ -155,7 +175,10 @@ func (b *bot) login(ctx context.Context, req loginParams) (loginStep, *rpcError)
 	creds := p.creds
 	creds.PairedAt = time.Now().UTC().Truncate(time.Millisecond)
 	b.mu.Unlock()
-	return b.commitPairing(ctx, p, creds)
+	attempted = true
+	step, err := b.commitPairing(ctx, p, creds)
+	committed = step.Done
+	return step, err
 }
 
 func (p *pairing) prompt(message string) loginStep {
@@ -235,13 +258,20 @@ func (b *bot) commitPairing(ctx context.Context, p *pairing, creds credentials) 
 		}
 	}
 	b.mu.Lock()
+	if err := b.store.retainBinding(creds.Binding.ID, false); err != nil {
+		b.disableLocked()
+		b.startError, b.pairingHint = "绑定已保存，请重启扩展以恢复", ""
+		b.mu.Unlock()
+		return loginStep{}, internalError("无法整理旧绑定数据")
+	}
 	b.installLocked(creds, p.target)
 	b.pairing = nil
 	b.mu.Unlock()
 	if p.target != p.source {
 		b.listen(p.target)
 	}
-	b.notify("status", "outbox")
+	signal(b.inboxWake)
+	signal(b.clickWake)
 	return loginStep{Done: true, Account: "飞书机器人"}, nil
 }
 
@@ -249,7 +279,10 @@ func (b *bot) logout(ctx context.Context) *rpcError {
 	if !b.control.TryLock() {
 		return failure("not_ready", "接入操作进行中")
 	}
-	defer b.control.Unlock()
+	defer func() {
+		b.control.Unlock()
+		b.notify("status")
+	}()
 	if err := b.hostCall(ctx, "connector.secrets.delete", contribution{extensionID}, nil); err != nil {
 		_, found, readErr := b.loadCredentials(b.ctx)
 		if readErr != nil {
@@ -262,18 +295,20 @@ func (b *bot) logout(ctx context.Context) *rpcError {
 	}
 	b.mu.Lock()
 	b.disableLocked()
-	b.startError = ""
+	b.startError, b.pairingHint = "", ""
+	err := b.store.retainBinding("", false)
 	b.mu.Unlock()
-	b.notify("status")
+	if err != nil {
+		return internalError("已退出登录，旧绑定数据待重启清理")
+	}
 	return nil
 }
 
 func (b *bot) blockBinding() {
 	b.mu.Lock()
 	b.disableLocked()
-	b.startError = "绑定存储状态未知，请重新配对或退出登录"
+	b.startError, b.pairingHint = "绑定存储状态未知，请重新配对或退出登录", ""
 	b.mu.Unlock()
-	b.notify("status")
 }
 
 func (b *bot) disableLocked() {

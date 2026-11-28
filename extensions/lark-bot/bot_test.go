@@ -27,6 +27,7 @@ type fixtureHost struct {
 	received   []message
 	decide     func(decisionResponse) (decisionReceipt, error)
 	decisions  []decisionResponse
+	notify     func(string) error
 }
 
 func (h *fixtureHost) Call(_ context.Context, method string, req, out any) error {
@@ -57,7 +58,12 @@ func (h *fixtureHost) Call(_ context.Context, method string, req, out any) error
 	return nil
 }
 
-func (*fixtureHost) Notify(string) error { return nil }
+func (h *fixtureHost) Notify(scope string) error {
+	if h.notify != nil {
+		return h.notify(scope)
+	}
+	return nil
+}
 
 type sentPayload struct {
 	chat  string
@@ -67,10 +73,12 @@ type sentPayload struct {
 }
 
 type fixturePlatform struct {
-	mu      sync.Mutex
-	sends   []sentPayload
-	updates []payload
-	sendErr func(int, payload) *rpcError
+	uploads    []attachment
+	mu         sync.Mutex
+	sends      []sentPayload
+	updates    []payload
+	sendErr    func(int, payload) *rpcError
+	beforeSend func(context.Context, payload)
 }
 
 func (*fixturePlatform) listen(ctx context.Context, _ func(*larkim.P2MessageReceiveV1) error,
@@ -80,7 +88,10 @@ func (*fixturePlatform) listen(ctx context.Context, _ func(*larkim.P2MessageRece
 	online(false)
 }
 
-func (p *fixturePlatform) send(_ context.Context, chat, reply, uuid string, data payload) (string, *rpcError) {
+func (p *fixturePlatform) send(ctx context.Context, chat, reply, uuid string, data payload) (string, *rpcError) {
+	if p.beforeSend != nil {
+		p.beforeSend(ctx, data)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.sends = append(p.sends, sentPayload{chat, reply, uuid, data})
@@ -90,6 +101,13 @@ func (p *fixturePlatform) send(_ context.Context, chat, reply, uuid string, data
 		}
 	}
 	return "om_out_" + strconv.Itoa(len(p.sends)), nil
+}
+
+func (p *fixturePlatform) upload(_ context.Context, media attachment) (string, *rpcError) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.uploads = append(p.uploads, media)
+	return media.kind + "_fixture", nil
 }
 
 func (p *fixturePlatform) update(_ context.Context, _ string, data payload) *rpcError {
@@ -122,6 +140,13 @@ func (*fixturePlatform) identity(context.Context) (string, error) {
 func fixtureBot(t *testing.T, dir, appID string, caps []string, h *fixtureHost, p *fixturePlatform) *bot {
 	t.Helper()
 	b := newBot(h, p)
+	b.inboxWake, b.clickWake = nil, nil
+	initializeFixture(t, b, dir, appID, caps)
+	return b
+}
+
+func initializeFixture(t *testing.T, b *bot, dir, appID string, caps []string) {
+	t.Helper()
 	var params initParams
 	params.Protocol = 1
 	params.Host.Capabilities = caps
@@ -136,7 +161,6 @@ func fixtureBot(t *testing.T, dir, appID string, caps []string, h *fixtureHost, 
 		defer b.mu.RUnlock()
 		return !b.restoring
 	})
-	return b
 }
 
 func waitFor(t *testing.T, ok func() bool) {

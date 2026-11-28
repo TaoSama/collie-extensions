@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -219,7 +223,6 @@ func sendFixtureFrame(t *testing.T, conn *websocket.Conn, id, data, wantToast st
 }
 
 func TestSDKSanitizesPlatformErrors(t *testing.T) {
-	sdk := &sdkBot{}
 	for _, caseData := range []struct {
 		http int
 		code int
@@ -231,9 +234,113 @@ func TestSDKSanitizesPlatformErrors(t *testing.T) {
 		{http.StatusBadRequest, 230020, "not_ready"},
 		{http.StatusBadRequest, 230099, "card_rejected"},
 	} {
-		_, err := sdk.sendOutcome("", caseData.http, caseData.code, "")
+		_, err := sendOutcome(caseData.http, caseData.code, "")
 		if err == nil || err.Code != caseData.want {
 			t.Fatalf("wrong outcome for %d/%d: %v", caseData.http, caseData.code, err)
 		}
+	}
+}
+
+func TestSDKSendRefreshesExpiredTokenOnceWithSameUUID(t *testing.T) {
+	for _, repeatExpiry := range []bool{false, true} {
+		t.Run(fmt.Sprint(repeatExpiry), func(t *testing.T) {
+			var tokens, sends atomic.Int32
+			mux := http.NewServeMux()
+			mux.HandleFunc("/open-apis/auth/v3/tenant_access_token/internal", func(w http.ResponseWriter, _ *http.Request) {
+				token := "fixture-" + strconv.Itoa(int(tokens.Add(1)))
+				httpJSON(t, w, map[string]any{"code": 0, "tenant_access_token": token, "expire": 7200})
+			})
+			mux.HandleFunc("/open-apis/im/v1/messages/om_anchor/reply", func(w http.ResponseWriter, r *http.Request) {
+				n := sends.Add(1)
+				var body map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["uuid"] != "stable-uuid" ||
+					r.Header.Get("Authorization") != fmt.Sprintf("Bearer fixture-%d", n) {
+					t.Errorf("retry changed UUID or did not refresh token: %v", err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if n == 1 || repeatExpiry {
+					w.WriteHeader(http.StatusUnauthorized)
+					httpJSON(t, w, map[string]int{"code": 99991663})
+					return
+				}
+				httpJSON(t, w, map[string]any{"code": 0, "data": map[string]string{"message_id": "om_success"}})
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			sdk := (sdkFactory{baseURL: srv.URL, client: srv.Client()}).open("cli_fixture", fakeSecret)
+			id, err := sdk.send(context.Background(), "oc_private", "om_anchor", "stable-uuid", payload{"text", `{"text":"hello"}`})
+			if repeatExpiry {
+				if err == nil || err.Code != "not_ready" {
+					t.Fatalf("second expiry returned %v", err)
+				}
+			} else if err != nil || id != "om_success" {
+				t.Fatalf("fresh token did not finish send: %s %v", id, err)
+			}
+			if tokens.Load() != 2 || sends.Load() != 2 {
+				t.Fatalf("incorrect retry count: %d tokens / %d sends", tokens.Load(), sends.Load())
+			}
+		})
+	}
+}
+
+func TestSDKUploadsMultipartResources(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/open-apis/auth/v3/tenant_access_token/internal", func(w http.ResponseWriter, _ *http.Request) {
+		httpJSON(t, w, map[string]any{"code": 0, "tenant_access_token": "test-token", "expire": 7200})
+	})
+	for _, kind := range []string{"image", "file"} {
+		mux.HandleFunc("/open-apis/im/v1/"+kind+"s", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer test-token" {
+				t.Error("resource request used wrong method or credentials")
+			}
+			if err := r.ParseMultipartForm(1024); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			defer func() {
+				if err := r.MultipartForm.RemoveAll(); err != nil {
+					t.Error(err)
+				}
+			}()
+			part, _, err := r.FormFile(kind)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			data, readErr := io.ReadAll(part)
+			if err := part.Close(); err != nil {
+				t.Error(err)
+			}
+			if readErr != nil || string(data) != "hello" {
+				t.Errorf("multipart data differs: %q %v", data, readErr)
+			}
+			if kind == "image" && r.FormValue("image_type") != "message" ||
+				kind == "file" && (r.FormValue("file_type") != "stream" || r.FormValue("file_name") != "test.txt") {
+				t.Error("multipart resource metadata differs")
+			}
+			httpJSON(t, w, map[string]any{"code": 0, "data": map[string]string{kind + "_key": kind + "_key_fixture"}})
+		})
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	sdk := (sdkFactory{baseURL: srv.URL, client: srv.Client()}).open("cli_fixture", fakeSecret)
+	for _, kind := range []string{"image", "file"} {
+		key, err := sdk.upload(context.Background(), attachment{kind: kind, name: "test.txt", data: "aGVsbG8="})
+		if err != nil || key != kind+"_key_fixture" {
+			t.Fatalf("failed to upload %s: %v", kind, err)
+		}
+	}
+}
+
+func TestWebSocketBackoffResetsAfterConnection(t *testing.T) {
+	delay, next := wsBackoff(32*time.Second, true)
+	if delay != 2*time.Second || next != 4*time.Second {
+		t.Fatalf("successful connection did not reset backoff: %v, %v", delay, next)
+	}
+	delay, next = wsBackoff(32*time.Second, false)
+	if delay != 32*time.Second || next != time.Minute {
+		t.Fatalf("failed connection did not retain capped backoff: %v, %v", delay, next)
 	}
 }

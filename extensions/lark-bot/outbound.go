@@ -20,6 +20,7 @@ type sendRecord struct {
 	MessageID string    `json:"message_id,omitempty"`
 	Done      bool      `json:"done,omitempty"`
 	Error     *rpcError `json:"error,omitempty"`
+	MediaKeys []string  `json:"media_keys,omitempty"`
 }
 
 func sendDigest(req sendRequest) (string, error) {
@@ -27,7 +28,8 @@ func sendDigest(req sendRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return digest(string(raw)), nil
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func digest(s string) string {
@@ -35,20 +37,43 @@ func digest(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (b *bot) send(ctx context.Context, req sendRequest) (sendResult, *rpcError) {
-	if !b.control.TryLock() {
-		return sendResult{}, failure("not_ready", "机器人正在处理其他请求")
+func (b *bot) reserveSend(ctx context.Context, key string) (func(), bool) {
+	for ctx.Err() == nil {
+		done := make(chan struct{})
+		previous, waiting := b.sends.LoadOrStore(key, done)
+		if !waiting {
+			return func() {
+				b.sends.Delete(key)
+				close(done)
+			}, true
+		}
+		select {
+		case <-ctx.Done():
+		case <-previous.(chan struct{}):
+		}
 	}
-	defer b.control.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
-	defer cancel()
-	a := b.current()
+	return nil, false
+}
+
+func (b *bot) send(ctx context.Context, req sendRequest) (sendResult, *rpcError) {
+	b.mu.RLock()
+	a, restoring := b.active, b.restoring
+	b.mu.RUnlock()
 	if a == nil {
-		if b.status().Detail != nil {
+		if restoring {
 			return sendResult{}, failure("not_ready", "机器人正在启动")
 		}
 		return sendResult{}, failure("not_signed_in", "请先完成机器人配对")
 	}
+	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	stop := context.AfterFunc(a.ctx, cancel)
+	defer cancel()
+	defer stop()
+	release, ok := b.reserveSend(ctx, a.Binding.ID+"/"+req.Ref)
+	if !ok {
+		return sendResult{}, failure("not_ready", "等待同一发信请求完成")
+	}
+	defer release()
 	chat, err := b.validateRoute(req, a)
 	if err != nil {
 		return sendResult{}, err
@@ -80,14 +105,21 @@ func (b *bot) send(ctx context.Context, req sendRequest) (sendResult, *rpcError)
 		}
 		return b.sendDecision(ctx, a, chat, req, rec)
 	}
+	media, mediaErr := mediaPlan(req)
+	if mediaErr != nil {
+		return sendResult{}, mediaErr
+	}
 	text := replyText(req)
+	if strings.TrimSpace(text) == "" {
+		return b.transmit(ctx, a, chat, req, rec, nil, media, nil)
+	}
 	if !rec.Fallback {
 		card, err := renderCard(text, nil, "")
 		if err != nil {
 			return sendResult{}, internalError("无法构建飞书卡片")
 		}
 		if payloadFits(card, maxCardBody) {
-			res, err := b.transmit(ctx, a, chat, req, rec, []payload{card}, nil)
+			res, err := b.transmit(ctx, a, chat, req, rec, []payload{card}, media, nil)
 			if err == nil || err.Code != "card_rejected" {
 				return res, err
 			}
@@ -98,12 +130,12 @@ func (b *bot) send(ctx context.Context, req sendRequest) (sendResult, *rpcError)
 	if partErr != nil {
 		return sendResult{}, internalError("无法构建飞书文本消息")
 	}
-	return b.transmit(ctx, a, chat, req, rec, parts, nil)
+	return b.transmit(ctx, a, chat, req, rec, parts, media, nil)
 }
 
 func (b *bot) validateRoute(req sendRequest, a *session) (string, *rpcError) {
 	if len(req.Text)+len(req.Link) > maxReplyBytes || !safeID(req.Ref) ||
-		req.ReplyMode != "" || len(req.Images)+len(req.Files) != 0 {
+		req.ReplyMode != "" {
 		return "", failure("cannot_send", "发信参数或附件超出支持范围")
 	}
 	switch req.Kind {
@@ -131,6 +163,10 @@ func (b *bot) validateRoute(req sendRequest, a *session) (string, *rpcError) {
 			return "", failure("cannot_send", "被回复消息不属于目标会话")
 		}
 	}
+	hasMedia := len(req.Images)+len(req.Files) != 0
+	if hasMedia && (chat != a.OwnerChat || known && route.Kind != "dm" || req.Decision != nil) {
+		return "", failure("cannot_send", "附件仅支持发送至绑定私聊")
+	}
 	if req.Decision != nil {
 		card := req.Decision
 		if !b.decisions || chat != a.OwnerChat || known && route.Kind != "dm" ||
@@ -143,7 +179,7 @@ func (b *bot) validateRoute(req sendRequest, a *session) (string, *rpcError) {
 				return "", failure("cannot_send", "确认卡选项无效")
 			}
 		}
-	} else if strings.TrimSpace(req.Text+req.Link) == "" {
+	} else if !hasMedia && strings.TrimSpace(req.Text+req.Link) == "" {
 		return "", failure("invalid_params", "飞书消息正文为空")
 	}
 	return chat, nil
@@ -165,19 +201,30 @@ func (b *bot) sendDecision(ctx context.Context, a *session, chat string, req sen
 	if err != nil || !payloadFits(input, maxCardBody) {
 		return sendResult{}, failure("cannot_send", "确认卡内容超出飞书大小限制")
 	}
-	return b.transmit(ctx, a, chat, req, rec, []payload{input}, &card)
+	return b.transmit(ctx, a, chat, req, rec, []payload{input}, nil, &card)
 }
 
-func (b *bot) transmit(ctx context.Context, a *session, chat string, req sendRequest, rec sendRecord, parts []payload, card *cardRecord) (sendResult, *rpcError) {
-	for index := rec.Parts; index < len(parts); index++ {
+func (b *bot) transmit(ctx context.Context, a *session, chat string, req sendRequest, rec sendRecord, parts []payload, media []attachment, card *cardRecord) (sendResult, *rpcError) {
+	total := len(parts) + len(media)
+	for index := rec.Parts; index < total; index++ {
 		if ctx.Err() != nil {
 			return sendResult{}, failure("not_ready", "发信等待续传")
 		}
-		part := parts[index]
+		var part payload
+		if index < len(parts) {
+			part = parts[index]
+		} else {
+			mediaIndex := index - len(parts)
+			var err *rpcError
+			part, err = b.uploadPart(ctx, a, req.Ref, &rec, media[mediaIndex], mediaIndex)
+			if err != nil {
+				return sendResult{}, err
+			}
+		}
 		variant := part.kind + "/" + strconv.Itoa(index)
 		uuid := digest(extensionID + "/" + a.AppID + "/" + a.Binding.ID + "/" + req.Ref + "/" + variant)[:48]
 		rec.InFlight = true
-		if err := b.store.put(bucketSends, req.Ref, rec); err != nil {
+		if err := b.bindingPut(a, bucketSends, req.Ref, rec); err != nil {
 			return sendResult{}, internalError("无法预留发信标识")
 		}
 		callCtx, cancel := context.WithTimeout(ctx, apiTimeout)
@@ -197,7 +244,7 @@ func (b *bot) transmit(ctx context.Context, a *session, chat string, req sendReq
 			default:
 				rec.Error = sendErr
 			}
-			if err := b.store.put(bucketSends, req.Ref, rec); err != nil {
+			if err := b.bindingPut(a, bucketSends, req.Ref, rec); err != nil {
 				logFailure("无法保存发信失败状态")
 				return sendResult{}, failure("uncertain", "无法确认发信回执")
 			}
@@ -205,8 +252,11 @@ func (b *bot) transmit(ctx context.Context, a *session, chat string, req sendReq
 		}
 		rec.Parts++
 		rec.MessageID = id
-		rec.Done = rec.Parts == len(parts)
-		if err := b.store.db.Update(func(tx *bolt.Tx) error {
+		rec.Done = rec.Parts == total
+		if rec.Done {
+			rec.MediaKeys = nil
+		}
+		if err := b.bindingWrite(a, func(tx *bolt.Tx) error {
 			if card != nil {
 				card.MessageID = id
 				if err := putRecord(tx, bucketCards, req.Ref, card); err != nil {
@@ -223,4 +273,24 @@ func (b *bot) transmit(ctx context.Context, a *session, chat string, req sendReq
 		}
 	}
 	return sendResult{MessageID: rec.MessageID}, nil
+}
+
+func (b *bot) uploadPart(ctx context.Context, a *session, ref string, rec *sendRecord, media attachment, index int) (payload, *rpcError) {
+	if index >= len(rec.MediaKeys) {
+		callCtx, cancel := context.WithTimeout(ctx, apiTimeout)
+		key, uploadErr := a.endpoint.api.upload(callCtx, media)
+		cancel()
+		if uploadErr != nil {
+			return payload{}, uploadErr
+		}
+		rec.MediaKeys = append(rec.MediaKeys, key)
+		if err := b.bindingPut(a, bucketSends, ref, rec); err != nil {
+			return payload{}, internalError("无法保存飞书附件上传结果")
+		}
+	}
+	part, err := mediaPayload(media.kind, rec.MediaKeys[index])
+	if err != nil {
+		return payload{}, internalError("无法构建飞书附件消息")
+	}
+	return part, nil
 }

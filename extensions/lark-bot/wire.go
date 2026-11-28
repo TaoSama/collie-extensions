@@ -14,7 +14,7 @@ import (
 
 const (
 	extensionID = "lark-bot"
-	version     = "0.1.0"
+	version     = "0.1.1"
 	capDecision = "decision_respond"
 	maxFrame    = 64 << 20
 )
@@ -266,16 +266,16 @@ type receive struct {
 
 type sendRequest struct {
 	contribution
-	Ref       string            `json:"ref"`
-	Chat      string            `json:"chat,omitempty"`
-	Text      string            `json:"text"`
-	Kind      string            `json:"kind"`
-	ReplyTo   string            `json:"reply_to,omitempty"`
-	ReplyMode string            `json:"reply_mode,omitempty"`
-	Images    []json.RawMessage `json:"images,omitempty"`
-	Files     []json.RawMessage `json:"files,omitempty"`
-	Link      string            `json:"link,omitempty"`
-	Decision  *decisionCard     `json:"decision,omitempty"`
+	Ref       string        `json:"ref"`
+	Chat      string        `json:"chat,omitempty"`
+	Text      string        `json:"text"`
+	Kind      string        `json:"kind"`
+	ReplyTo   string        `json:"reply_to,omitempty"`
+	ReplyMode string        `json:"reply_mode,omitempty"`
+	Images    []blob        `json:"images,omitempty"`
+	Files     []blob        `json:"files,omitempty"`
+	Link      string        `json:"link,omitempty"`
+	Decision  *decisionCard `json:"decision,omitempty"`
 }
 
 type sendResult struct {
