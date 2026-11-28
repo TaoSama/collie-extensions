@@ -1,0 +1,46 @@
+{
+  "manifest_version": 1,
+  "id": "lark-bot",
+  "name": "飞书机器人",
+  "label": "飞书机器人",
+  "version": "0.1.0",
+  "description": "将飞书自建应用机器人接入 Collie，支持私聊、群提及、回复与私聊确认卡。",
+  "icon": "icon.svg",
+  "engines": {"collie_protocol": 1},
+  "runtime": {
+    "command": {
+      "darwin-arm64": "bin/lark-bot-darwin-arm64",
+      "linux-amd64": "bin/lark-bot-linux-amd64"
+    }
+  },
+  "contributes": {
+    "connector": {
+      "id": "lark-bot",
+      "login": "secret",
+      "capabilities": ["status", "login", "receive", "send", "decision_respond"]
+    },
+    "channel": {
+      "format": "markdown",
+      "max_text": 4000,
+      "kinds": ["answer", "progress", "result", "push"]
+    }
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "app_id": {
+        "type": "string",
+        "title": "飞书 App ID",
+        "description": "填写后登录只需录入 App Secret。留空可在登录时输入 App ID。",
+        "default": ""
+      }
+    }
+  },
+  "permissions": {"network": ["open.feishu.cn", "*.feishu.cn", "*.feishu.net"]},
+  "defaults": {
+    "enabled": false,
+    "machine": "hub",
+    "handler": "collie",
+    "conversations": "off"
+  }
+}
