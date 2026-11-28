@@ -1,0 +1,71 @@
+{
+  "manifest_version": 1,
+  "id": "homeassistant",
+  "name": "Home Assistant",
+  "label": "Home Assistant",
+  "version": "0.1.0",
+  "description": "在工作台查看白名单设备和能耗指标，确认后控制获准的灯光和开关。",
+  "icon": "icon.svg",
+  "engines": {"collie_protocol": 1},
+  "runtime": {
+    "command": {
+      "darwin-arm64": "bin/homeassistant-darwin-arm64",
+      "linux-amd64": "bin/homeassistant-linux-amd64"
+    }
+  },
+  "contributes": {
+    "connector": {
+      "id": "homeassistant",
+      "login": "secret",
+      "capabilities": ["status", "login"]
+    },
+    "workbench": [{
+      "id": "overview",
+      "title": "Home Assistant",
+      "icon": "🏠",
+      "capabilities": ["render", "read", "action"],
+      "sensitive": true,
+      "version": 1
+    }]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "base_url": {
+        "type": "string",
+        "title": "Home Assistant 地址",
+        "description": "填写 HTTPS 源地址。仅数字回环地址可使用 HTTP。",
+        "default": "http://127.0.0.1:8123"
+      },
+      "rooms": {
+        "type": "string",
+        "title": "房间",
+        "description": "JSON 数组。每项填 id、label。",
+        "default": "[]"
+      },
+      "entities": {
+        "type": "string",
+        "title": "设备白名单",
+        "description": "JSON 数组。每项填 id、label，可指定 room、favorite、share、control。",
+        "default": "[]"
+      },
+      "scenes": {
+        "type": "string",
+        "title": "快捷场景",
+        "description": "JSON 数组。每项填 label 和 effects，列出已获准的实体及开关目标。",
+        "default": "[]"
+      },
+      "energy_sensors": {
+        "type": "string",
+        "title": "能耗与传感器",
+        "description": "JSON 数组。每项填 id、label，可指定 unit、share、snapshot、trend。",
+        "default": "[]"
+      }
+    }
+  },
+  "defaults": {
+    "enabled": false,
+    "machine": "ask",
+    "conversations": "off"
+  }
+}

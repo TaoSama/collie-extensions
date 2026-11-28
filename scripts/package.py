@@ -12,23 +12,24 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-EXT = ROOT / "extensions" / "lark-bot"
+EXTENSIONS = ROOT / "extensions"
 METADATA = ("collie-extension.json", "README.md", "icon.svg", "icon.LICENSE")
 MAX_FILE_BYTES = 96 * (1 << 20)
 MAX_PACKAGE_BYTES = 256 * (1 << 20)
 
 
-def go_output(*args):
-    return subprocess.check_output(["go", *args], cwd=EXT, text=True).strip()
+def go_output(extension, *args):
+    return subprocess.check_output(["go", *args], cwd=extension, text=True).strip()
 
 
-def write_notices(destination):
+def write_notices(extension, destination):
     modules = go_output(
+        extension,
         "list", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}}{{end}}{{end}}", "."
     ).splitlines()
-    licenses = [("Go standard library", Path(go_output("env", "GOROOT")) / "LICENSE")]
+    licenses = [("Go standard library", Path(go_output(extension, "env", "GOROOT")) / "LICENSE")]
     for module in sorted(set(filter(None, modules))):
-        module_dir = Path(go_output("list", "-m", "-f", "{{.Dir}}", module))
+        module_dir = Path(go_output(extension, "list", "-m", "-f", "{{.Dir}}", module))
         paths = [
             path for path in sorted(module_dir.iterdir())
             if path.is_file() and path.name.startswith(("LICENSE", "NOTICE", "COPYRIGHT"))
@@ -43,7 +44,7 @@ def write_notices(destination):
             out.write(b"\n\n")
 
 
-def build_programs(directory, commands):
+def build_programs(extension, directory, commands):
     programs = {}
     for target, path in sorted(commands.items()):
         system, arch = target.split("-", 1)
@@ -53,7 +54,7 @@ def build_programs(directory, commands):
         subprocess.run(
             ["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
              "-ldflags=-s -w -buildid=", "-o", output, "."],
-            cwd=EXT, env=env, check=True,
+            cwd=extension, env=env, check=True,
         )
         programs[path] = output
     return programs
@@ -76,17 +77,16 @@ def archive(path, files):
                         tar.addfile(info, contents)
 
 
-def package(output):
-    manifest = json.loads((EXT / "collie-extension.json").read_text(encoding="utf-8"))
+def package(extension, output):
+    manifest = json.loads((extension / "collie-extension.json").read_text(encoding="utf-8"))
     ext_id, version = manifest["id"], manifest["version"]
     name = f"{ext_id}-{version}.tar.gz"
-    output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="collie-package-", dir=output) as temporary:
         directory = Path(temporary)
         notices = directory / "THIRD_PARTY_NOTICES"
-        write_notices(notices)
-        files = {filename: EXT / filename for filename in METADATA}
-        files.update(build_programs(directory, manifest["runtime"]["command"]))
+        write_notices(extension, notices)
+        files = {filename: extension / filename for filename in METADATA}
+        files.update(build_programs(extension, directory, manifest["runtime"]["command"]))
         files.update({"LICENSE": ROOT / "LICENSE", notices.name: notices})
         artifact = directory / name
         archive(artifact, files)
@@ -95,33 +95,46 @@ def package(output):
             for chunk in iter(lambda: contents.read(1 << 20), b""):
                 checksum.update(chunk)
         digest = checksum.hexdigest()
-        index = {
-            "name": "Collie 扩展市场",
-            "extensions": [{
-                "id": ext_id,
-                "version": version,
-                "name": manifest["name"],
-                "description": manifest["description"],
-                "package": {
-                    "url": f"release:{ext_id}-v{version}/{name}",
-                    "sha256": digest,
-                    "size": artifact.stat().st_size,
-                },
-            }],
+        entry = {
+            "id": ext_id,
+            "version": version,
+            "name": manifest["name"],
+            "description": manifest["description"],
+            "package": {
+                "url": f"release:{ext_id}-v{version}/{name}",
+                "sha256": digest,
+                "size": artifact.stat().st_size,
+            },
         }
-        index_file = directory / "collie-marketplace.json"
-        index_file.write_text(json.dumps(index, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         hashes = directory / f"{name}.sha256"
         hashes.write_text(f"{digest}  {name}\n", encoding="ascii")
-        for file in (artifact, hashes, index_file):
+        for file in (artifact, hashes):
             file.replace(output / file.name)
     print(output / name)
+    return entry
+
+
+def package_market(output, selected):
+    index = json.loads((ROOT / "collie-marketplace.json").read_text(encoding="utf-8"))
+    entries = {entry["id"]: entry for entry in index["extensions"]}
+    output.mkdir(parents=True, exist_ok=True)
+    for name in selected:
+        entry = package(EXTENSIONS / name, output)
+        entries[entry["id"]] = entry
+    index["extensions"] = sorted(entries.values(), key=lambda entry: entry["id"])
+    (output / "collie-marketplace.json").write_text(
+        json.dumps(index, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("-o", "--output", type=Path, default=ROOT / "dist")
-    package(cli.parse_args().output.resolve())
+    available = sorted(path.parent.name for path in EXTENSIONS.glob("*/collie-extension.json"))
+    cli.add_argument("-e", "--extension", action="append", choices=available,
+                     help="package only this extension (repeatable, defaults to all)")
+    args = cli.parse_args()
+    package_market(args.output.resolve(), args.extension or available)
 
 
 if __name__ == "__main__":
