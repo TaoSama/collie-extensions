@@ -25,13 +25,13 @@
     },
     {
       "id": "lark-bot",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "name": "飞书机器人",
       "description": "将飞书自建应用机器人接入 Collie，支持私聊、群提及、回复与私聊确认卡。",
       "package": {
-        "url": "release:lark-bot-v0.1.2/lark-bot-0.1.2.tar.gz",
-        "sha256": "da3a829e39442f4ad41f44484cd99c92ce358cfa91496a8b24f9a48dac44da20",
-        "size": 6264852
+        "url": "release:lark-bot-v0.1.3/lark-bot-0.1.3.tar.gz",
+        "sha256": "82ebf3b07c8dbe9da0a062ae50eaf21dec9002311eec93172e95fa25eade9c69",
+        "size": 6275847
       }
     }
   ]
