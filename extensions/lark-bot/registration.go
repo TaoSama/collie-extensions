@@ -17,7 +17,7 @@ import (
 
 const (
 	registrationEndpoint = "https://accounts.feishu.net/oauth/v1/app/registration"
-	registrationPage     = "https://open.feishu.cn/page/cli"
+	registrationPage     = "https://open.feishu.cn/page/launcher"
 	defaultPollSeconds   = 5
 	maxPollSeconds       = 60
 	maxRegistrationBody  = 64 << 10
@@ -39,15 +39,16 @@ var feishuRegistrar = appRegistrar{
 }
 
 type registrationResponse struct {
-	DeviceCode string `json:"device_code"`
-	UserCode   string `json:"user_code"`
-	Interval   int    `json:"interval"`
-	ExpireIn   int    `json:"expire_in"`
-	ExpiresIn  int    `json:"expires_in"`
-	AppID      string `json:"client_id"`
-	Secret     string `json:"client_secret"`
-	Error      string `json:"error"`
-	UserInfo   struct {
+	DeviceCode      string `json:"device_code"`
+	UserCode        string `json:"user_code"`
+	VerificationURL string `json:"verification_uri_complete"`
+	Interval        int    `json:"interval"`
+	ExpireIn        int    `json:"expire_in"`
+	ExpiresIn       int    `json:"expires_in"`
+	AppID           string `json:"client_id"`
+	Secret          string `json:"client_secret"`
+	Error           string `json:"error"`
+	UserInfo        struct {
 		Brand  string `json:"tenant_brand"`
 		OpenID string `json:"open_id"`
 	} `json:"user_info"`
@@ -152,12 +153,17 @@ func (b *bot) startRegistration(ctx context.Context, p *pairing) loginStep {
 	if seconds > 0 && seconds < int(pairTTL/time.Second) {
 		expiry = time.Duration(seconds) * time.Second
 	}
+	link, err := registrationLink(data.VerificationURL, data.UserCode, b.signupName, b.signupAvatar)
+	if err != nil {
+		logRegistrationFailure("begin", data, err)
+		return p.prompt("无法生成飞书扫码链接，请重试或输入已有应用的 App ID")
+	}
 	now := time.Now()
 	b.mu.Lock()
 	p.expires = now.Add(expiry)
 	p.registration = &registration{
 		deviceCode: data.DeviceCode,
-		url:        registrationPage + "?" + url.Values{"user_code": {data.UserCode}}.Encode(),
+		url:        link,
 		interval:   interval,
 		nextPoll:   now.Add(time.Duration(interval) * time.Second),
 	}

@@ -197,8 +197,10 @@ type initParams struct {
 		DataDir string `json:"data_dir"`
 	} `json:"extension"`
 	Config struct {
-		AppID       string `json:"app_id"`
-		LoginMethod string `json:"login_method"`
+		AppID        string `json:"app_id"`
+		LoginMethod  string `json:"login_method"`
+		SignupName   string `json:"signup_name"`
+		SignupAvatar string `json:"signup_avatar"`
 	} `json:"config"`
 }
 

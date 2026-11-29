@@ -300,7 +300,8 @@ func (b *bot) preparePairing(ctx context.Context, p *pairing, secret, creator st
 	p.target = b.createEndpoint(p.appID, api)
 	p.creds = credentials{
 		AppID: p.appID, Secret: secret, BotID: botID,
-		Binding: binding{ID: id, Owner: verifiedOwner}, CardKey: key, RegisteredOwner: verifiedOwner != "",
+		Binding: binding{ID: id, Owner: verifiedOwner}, CardKey: key,
+		RegisteredApp: p.registration != nil, RegisteredOwner: verifiedOwner != "",
 	}
 	p.code, p.started = code, time.Now()
 	p.expires = p.started.Add(pairTTL)

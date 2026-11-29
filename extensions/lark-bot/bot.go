@@ -53,6 +53,7 @@ type credentials struct {
 	OwnerTenant     string    `json:"owner_tenant,omitempty"`
 	Binding         binding   `json:"binding"`
 	OwnerChat       string    `json:"owner_chat"`
+	RegisteredApp   bool      `json:"registered_app,omitempty"`
 	RegisteredOwner bool      `json:"registered_owner,omitempty"`
 	PairedAt        time.Time `json:"paired_at"`
 	CardKey         string    `json:"card_key"`
@@ -82,21 +83,23 @@ type bot struct {
 	bg        sync.WaitGroup
 
 	// Control operations can call out. Status and event handlers only take mu.
-	control     sync.Mutex
-	sends       sync.Map
-	inboxWake   chan struct{}
-	clickWake   chan struct{}
-	mu          sync.RWMutex
-	initialized bool
-	restoring   bool
-	startError  string
-	pairingHint string
-	store       *store
-	appID       string
-	createApp   bool
-	decisions   bool
-	active      *session
-	pairing     *pairing
+	control      sync.Mutex
+	sends        sync.Map
+	inboxWake    chan struct{}
+	clickWake    chan struct{}
+	mu           sync.RWMutex
+	initialized  bool
+	restoring    bool
+	startError   string
+	pairingHint  string
+	store        *store
+	appID        string
+	createApp    bool
+	signupName   string
+	signupAvatar string
+	decisions    bool
+	active       *session
+	pairing      *pairing
 }
 
 func newBot(host host, factory platformFactory) *bot {
@@ -155,6 +158,12 @@ func (b *bot) handle(ctx context.Context, method string, raw json.RawMessage) (a
 			return nil, err
 		}
 		return b.login(ctx, req)
+	case "connector.bot_profile.update":
+		var req botProfileUpdate
+		if err := decodeParams(raw, &req); err != nil {
+			return nil, err
+		}
+		return struct{}{}, b.updateBotProfile(ctx, req)
 	case "connector.logout":
 		return struct{}{}, b.logout(ctx)
 	case "channel.send":
@@ -187,6 +196,8 @@ func (b *bot) initialize(p initParams) (any, *rpcError) {
 	b.store = s
 	b.appID = strings.TrimSpace(p.Config.AppID)
 	b.createApp = p.Config.LoginMethod != "manual" && b.appID == ""
+	b.signupName = strings.TrimSpace(p.Config.SignupName)
+	b.signupAvatar = strings.TrimSpace(p.Config.SignupAvatar)
 	b.decisions = slices.Contains(p.Host.Capabilities, capDecision)
 	b.initialized, b.restoring = true, true
 	b.run(b.restore)
@@ -248,7 +259,7 @@ func (b *bot) status() status {
 		}
 	}
 	return status{State: "ok", Account: "飞书机器人", AccountID: active.BotID,
-		Binding: &active.Binding, Detail: map[string]any{"phase": phase}}
+		Binding: &active.Binding, Detail: map[string]any{"phase": phase, "profile_editable": !active.RegisteredApp && !active.RegisteredOwner}}
 }
 
 func (b *bot) notify(scopes ...string) {

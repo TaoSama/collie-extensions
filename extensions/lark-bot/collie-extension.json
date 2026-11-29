@@ -17,7 +17,7 @@
     "connector": {
       "id": "lark-bot",
       "login": "qr",
-      "capabilities": ["status", "login", "receive", "send", "decision_respond"]
+      "capabilities": ["status", "login", "receive", "send", "decision_respond", "bot_profile"]
     },
     "channel": {
       "format": "markdown",
@@ -34,6 +34,18 @@
         "enum": ["create", "manual"],
         "x-labels": ["扫码创建应用", "手填应用凭证"],
         "default": "create"
+      },
+      "signup_name": {
+        "type": "string",
+        "title": "创建时的机器人名称",
+        "description": "预填到飞书扫码确认页，可留空。",
+        "default": ""
+      },
+      "signup_avatar": {
+        "type": "string",
+        "title": "创建时的头像链接",
+        "description": "填写飞书能访问的 HTTPS 图片地址，可留空。",
+        "default": ""
       },
       "app_id": {
         "type": "string",
