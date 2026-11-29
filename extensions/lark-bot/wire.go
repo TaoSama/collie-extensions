@@ -197,7 +197,8 @@ type initParams struct {
 		DataDir string `json:"data_dir"`
 	} `json:"extension"`
 	Config struct {
-		AppID string `json:"app_id"`
+		AppID       string `json:"app_id"`
+		LoginMethod string `json:"login_method"`
 	} `json:"config"`
 }
 
@@ -228,13 +229,15 @@ type loginParams struct {
 }
 
 type loginStep struct {
-	Step    string `json:"step,omitempty"`
-	Kind    string `json:"kind,omitempty"`
-	Hint    string `json:"hint,omitempty"`
-	Error   string `json:"error,omitempty"`
-	Done    bool   `json:"done,omitempty"`
-	Account string `json:"account,omitempty"`
-	Label   string `json:"label,omitempty"`
+	Step     string `json:"step,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	URL      string `json:"url,omitempty"`
+	Interval int    `json:"interval,omitempty"`
+	Hint     string `json:"hint,omitempty"`
+	Error    string `json:"error,omitempty"`
+	Done     bool   `json:"done,omitempty"`
+	Account  string `json:"account,omitempty"`
+	Label    string `json:"label,omitempty"`
 }
 
 type secretBlob struct {

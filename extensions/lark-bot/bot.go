@@ -72,11 +72,12 @@ type session struct {
 }
 
 type bot struct {
-	host    host
-	factory platformFactory
-	ctx     context.Context
-	cancel  context.CancelFunc
-	bg      sync.WaitGroup
+	host      host
+	factory   platformFactory
+	registrar appRegistrar
+	ctx       context.Context
+	cancel    context.CancelFunc
+	bg        sync.WaitGroup
 
 	// Control operations can call out. Status and event handlers only take mu.
 	control     sync.Mutex
@@ -90,6 +91,7 @@ type bot struct {
 	pairingHint string
 	store       *store
 	appID       string
+	createApp   bool
 	decisions   bool
 	active      *session
 	pairing     *pairing
@@ -97,7 +99,7 @@ type bot struct {
 
 func newBot(host host, factory platformFactory) *bot {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &bot{host: host, factory: factory, ctx: ctx, cancel: cancel, inboxWake: make(chan struct{}, 1), clickWake: make(chan struct{}, 1)}
+	return &bot{host: host, factory: factory, registrar: feishuRegistrar, ctx: ctx, cancel: cancel, inboxWake: make(chan struct{}, 1), clickWake: make(chan struct{}, 1)}
 }
 
 func (b *bot) close() {
@@ -182,6 +184,7 @@ func (b *bot) initialize(p initParams) (any, *rpcError) {
 	}
 	b.store = s
 	b.appID = strings.TrimSpace(p.Config.AppID)
+	b.createApp = p.Config.LoginMethod != "manual" && b.appID == ""
 	b.decisions = slices.Contains(p.Host.Capabilities, capDecision)
 	b.initialized, b.restoring = true, true
 	b.run(b.restore)

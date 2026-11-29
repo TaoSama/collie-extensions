@@ -153,6 +153,7 @@ func initializeFixture(t *testing.T, b *bot, dir, appID string, caps []string) {
 	params.Extension.ID = extensionID
 	params.Extension.DataDir = dir
 	params.Config.AppID = appID
+	params.Config.LoginMethod = "manual"
 	if _, err := b.initialize(params); err != nil {
 		t.Fatal(err)
 	}

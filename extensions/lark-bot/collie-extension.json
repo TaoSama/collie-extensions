@@ -16,7 +16,7 @@
   "contributes": {
     "connector": {
       "id": "lark-bot",
-      "login": "secret",
+      "login": "qr",
       "capabilities": ["status", "login", "receive", "send", "decision_respond"]
     },
     "channel": {
@@ -28,15 +28,22 @@
   "configuration": {
     "type": "object",
     "properties": {
+      "login_method": {
+        "type": "string",
+        "title": "登录方式",
+        "enum": ["create", "manual"],
+        "x-labels": ["扫码创建应用", "手填应用凭证"],
+        "default": "create"
+      },
       "app_id": {
         "type": "string",
         "title": "飞书 App ID",
-        "description": "填写后登录只需录入 App Secret。留空可在登录时输入 App ID。",
+        "description": "已有应用可填写 App ID，登录时只需输入 App Secret。扫码创建请留空。",
         "default": ""
       }
     }
   },
-  "permissions": {"network": ["open.feishu.cn", "*.feishu.cn", "*.feishu.net"]},
+  "permissions": {"network": ["open.feishu.cn", "accounts.feishu.net", "*.feishu.cn", "*.feishu.net"]},
   "defaults": {
     "enabled": false,
     "machine": "hub",

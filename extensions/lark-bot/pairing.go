@@ -17,15 +17,16 @@ const (
 )
 
 type pairing struct {
-	step     string
-	appID    string
-	code     string
-	expires  time.Time
-	started  time.Time
-	attempts int
-	creds    credentials
-	source   *endpoint
-	target   *endpoint
+	step         string
+	appID        string
+	code         string
+	expires      time.Time
+	started      time.Time
+	attempts     int
+	creds        credentials
+	source       *endpoint
+	target       *endpoint
+	registration *registration
 }
 
 func (b *bot) restore() {
@@ -137,14 +138,30 @@ func (b *bot) login(ctx context.Context, req loginParams) (loginStep, *rpcError)
 			b.mu.Unlock()
 			return loginStep{}, internalError("无法开始配对")
 		}
-		b.pairing = &pairing{step: step, appID: b.appID, expires: time.Now().Add(pairTTL)}
-		out := b.pairing.prompt("")
+		p = &pairing{step: step, appID: b.appID, expires: time.Now().Add(pairTTL)}
+		b.pairing = p
+		out := p.prompt("")
 		b.mu.Unlock()
+		if b.createApp {
+			return b.startRegistration(ctx, p), nil
+		}
 		return out, nil
 	}
-	if p == nil || p.step != req.Step || !time.Now().Before(p.expires) {
+	if p == nil || p.step != req.Step {
 		b.mu.Unlock()
 		return loginStep{}, failure("invalid_params", "配对步骤已过期，请重新打开登录")
+	}
+	if !time.Now().Before(p.expires) {
+		wasRegistration := p.registration != nil
+		b.mu.Unlock()
+		if wasRegistration {
+			return b.registrationFallback(p, "扫码步骤已过期，请重新登录扫码或输入已有应用的 App ID"), nil
+		}
+		return loginStep{}, failure("invalid_params", "配对步骤已过期，请重新打开登录")
+	}
+	if p.registration != nil {
+		b.mu.Unlock()
+		return b.pollRegistration(ctx, p)
 	}
 	if p.appID == "" {
 		id := strings.TrimSpace(req.Secret)
