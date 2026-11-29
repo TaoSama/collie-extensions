@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,10 +30,10 @@ type githubSnapshot struct {
 	At     time.Time             `json:"at"`
 	Items  []githubItem          `json:"items"`
 	Done   map[string]githubDone `json:"done"`
-	Router githubRouterState     `json:"router"`
 }
 
 type githubInbox struct {
+	hooks     *githubHooks
 	rate      githubRateLimit
 	path      string
 	settings  githubOptions
@@ -44,15 +44,14 @@ type githubInbox struct {
 	problem   string
 	unlinked  bool
 	syncing   bool
-	started   time.Time
 }
 
 func newGitHubInbox(dir string, settings githubOptions) (*githubInbox, error) {
-	g := &githubInbox{path: filepath.Join(dir, "inbox.json"), settings: settings, client: hubGitHubClient, started: time.Now().UTC().Truncate(time.Second)}
+	g := &githubInbox{path: filepath.Join(dir, "inbox.json"), settings: settings, client: hubGitHubClient}
 	raw, err := os.ReadFile(g.path)
 	switch {
 	case err == nil:
-		if err := json.Unmarshal(raw, &g.snapshot); err != nil {
+		if err := g.loadSnapshot(raw); err != nil {
 			return nil, err
 		}
 	case !errors.Is(err, os.ErrNotExist):
@@ -65,24 +64,28 @@ func newGitHubInbox(dir string, settings githubOptions) (*githubInbox, error) {
 }
 
 func (g *githubInbox) save(snapshot githubSnapshot) error {
-	b, err := json.Marshal(snapshot)
+	return writeGitHubState(g.path, snapshot)
+}
+
+func writeGitHubState(path string, data any) error {
+	b, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(g.path), ".inbox-*")
+	f, err := os.CreateTemp(filepath.Dir(path), ".github-*")
 	if err != nil {
 		return err
 	}
 	defer func() {
 		if err := os.Remove(f.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("清理临时收件箱文件：%v", err)
+			log.Printf("清理 GitHub 临时文件：%v", err)
 		}
 	}()
 	_, writeErr := f.Write(b)
 	if err := errors.Join(writeErr, f.Close()); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), g.path)
+	return os.Rename(f.Name(), path)
 }
 
 func (g *githubInbox) run(ctx context.Context) {
@@ -132,47 +135,43 @@ func (g *githubInbox) sync(parent context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	if g.hooks != nil {
+		warning = g.hooks.sync(ctx, client, user.Login, g.settings)
+	}
 	if !strings.EqualFold(user.Login, previous.Login) {
-		if count := len(previous.Router.Pending); count > 0 {
-			warning = fmt.Errorf("GitHub 账号已变更，已清除前一账号的 %d 条待投递事件", count)
-			log.Printf("GitHub inbox: %v", warning)
-		}
 		previous = githubSnapshot{}
 	}
-
 	now := time.Now().UTC()
-	result, err := githubReadItems(ctx, client, user.Login, g.settings, previous.Items, now)
-	warning = errors.Join(warning, result.warning)
-	state := previous.Router
-	var endpoint *url.URL
-	var routerErr error
-	if g.settings.routerWebhook != "" {
-		endpoint, routerErr = githubRouterEndpoint(g.settings.routerWebhook)
-	}
+	items, err := githubReadItems(ctx, client, user.Login, g.settings, previous.Items, now)
 	if err != nil {
-		if endpoint != nil {
-			return errors.Join(err, g.deliverRouterEvents(ctx, endpoint, state.Pending))
+		return err
+	}
+	if err := g.saveSync(githubSnapshot{Login: user.Login, Source: client.source, At: now, Items: items}); err != nil {
+		return fmt.Errorf("保存 GitHub 收件箱：%w", err)
+	}
+	return nil
+}
+
+func (g *githubInbox) loadSnapshot(raw []byte) error {
+	var stored struct {
+		githubSnapshot
+		LegacyRouter json.RawMessage `json:"router"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return err
+	}
+	g.snapshot = stored.githubSnapshot
+	if len(stored.LegacyRouter) == 0 {
+		return nil
+	}
+	// Remove the old poller's queue and cached issue rows on upgrade, even offline.
+	g.snapshot.Items = slices.DeleteFunc(g.snapshot.Items, func(item githubItem) bool { return item.Kind == "new_issue" })
+	for id, done := range g.snapshot.Done {
+		if done.Item.Kind == "new_issue" {
+			delete(g.snapshot.Done, id)
 		}
-		return errors.Join(err, routerErr)
 	}
-	if g.settings.NewIssues && endpoint != nil {
-		if state.IssueSince.IsZero() {
-			state.IssueSince = g.started
-		}
-	} else {
-		state.IssueSince = time.Time{}
-	}
-	if endpoint != nil {
-		state, routerErr = githubStageEvents(ctx, client, state, result.candidates, user.Login, now)
-	}
-	if err := g.saveSync(githubSnapshot{Login: user.Login, Source: client.source, At: time.Now().UTC(), Items: result.items, Router: state}); err != nil {
-		log.Printf("save GitHub inbox: %v", err)
-		return errors.Join(routerErr, errors.New("无法保存 GitHub 收件箱"))
-	}
-	if endpoint != nil {
-		return errors.Join(routerErr, g.deliverRouterEvents(ctx, endpoint, state.Pending))
-	}
-	return routerErr
+	return g.save(g.snapshot)
 }
 
 func (g *githubInbox) saveSync(next githubSnapshot) error {

@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +20,7 @@ import (
 const (
 	protocol    = 1
 	extensionID = "github"
-	version     = "0.1.1"
+	version     = "0.1.2"
 	maxFrame    = 4 << 20
 )
 
@@ -35,6 +36,8 @@ type rpcError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
+
+func (e *rpcError) Error() string { return e.Message }
 
 func main() {
 	flag.Parse()
@@ -61,6 +64,7 @@ func serve(input io.Reader, output io.Writer) error {
 		defer writeMu.Unlock()
 		return encoder.Encode(response)
 	}
+	host := newGitHubHost(write)
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 64<<10), maxFrame)
 	var inbox *githubInbox
@@ -69,7 +73,11 @@ func serve(input io.Reader, output io.Writer) error {
 		if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
 			return fmt.Errorf("读取扩展协议：%w", err)
 		}
-		if request.ID == "" || request.Method == "" {
+		if request.ID == "" {
+			continue
+		}
+		if request.Method == "" {
+			host.answer(request)
 			continue
 		}
 		if request.Method == "initialize" {
@@ -78,6 +86,7 @@ func serve(input io.Reader, output io.Writer) error {
 			}
 			var init struct {
 				Protocol  int
+				Hub       struct{ Capabilities []string }
 				Extension struct {
 					ID      string
 					DataDir string `json:"data_dir"`
@@ -94,6 +103,13 @@ func serve(input io.Reader, output io.Writer) error {
 			inbox, err = newGitHubInbox(init.Extension.DataDir, githubSettings(init.Config))
 			if err != nil {
 				return fmt.Errorf("读取 GitHub 收件箱：%w", err)
+			}
+			inbox.hooks, err = newGitHubHooks(init.Extension.DataDir)
+			if err != nil {
+				return fmt.Errorf("读取仓库 webhook 状态：%w", err)
+			}
+			if slices.Contains(init.Hub.Capabilities, "managed_webhook") {
+				inbox.hooks.endpoint = host.endpoint
 			}
 			if err := write(frame{ID: request.ID, Result: map[string]any{"protocol": protocol, "id": extensionID, "version": version}}); err != nil {
 				return err
@@ -125,6 +141,13 @@ func (g *githubInbox) handle(ctx context.Context, req frame) (any, *rpcError) {
 	switch req.Method {
 	case "ping":
 		return map[string]bool{"ok": true}, nil
+	case "connector.webhook.cleanup":
+		if g.hooks != nil {
+			if err := g.hooks.cleanup(ctx); err != nil {
+				return bad(err)
+			}
+		}
+		return struct{}{}, nil
 	case "connector.status":
 		view := g.view()
 		state := "ok"

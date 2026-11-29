@@ -53,39 +53,36 @@ type githubNotification struct {
 }
 
 type githubItem struct {
-	ID           string    `json:"id"`
-	Repo         string    `json:"repo"`
-	Number       int       `json:"number,omitempty"`
-	Type         string    `json:"type"`
-	Title        string    `json:"title"`
-	Actor        string    `json:"actor"`
-	URL          string    `json:"url"`
-	Kind         string    `json:"kind"`
-	Why          string    `json:"why"`
-	At           time.Time `json:"at"`
-	Version      string    `json:"version"`
-	Unread       bool      `json:"unread,omitempty"`
-	path         string
-	Reason       string `json:"reason,omitempty"`
-	NeedsMe      bool   `json:"needs_me,omitempty"`
-	directReview bool
+	ID      string    `json:"id"`
+	Repo    string    `json:"repo"`
+	Number  int       `json:"number,omitempty"`
+	Type    string    `json:"type"`
+	Title   string    `json:"title"`
+	Actor   string    `json:"actor"`
+	URL     string    `json:"url"`
+	Kind    string    `json:"kind"`
+	Why     string    `json:"why"`
+	At      time.Time `json:"at"`
+	Version string    `json:"version"`
+	Unread  bool      `json:"unread,omitempty"`
+	path    string
+	Reason  string `json:"reason,omitempty"`
+	NeedsMe bool   `json:"needs_me,omitempty"`
 }
 
 type githubOptions struct {
-	Repos         string `json:"repos"`
-	Review        bool   `json:"review"`
-	Assign        bool   `json:"assign"`
-	CI            bool   `json:"ci"`
-	Mention       bool   `json:"mention"`
-	Team          bool   `json:"team"`
-	NewIssues     bool   `json:"new_issues"`
-	routerWebhook string
+	Repos     string `json:"repos"`
+	Review    bool   `json:"review"`
+	Assign    bool   `json:"assign"`
+	CI        bool   `json:"ci"`
+	Mention   bool   `json:"mention"`
+	Team      bool   `json:"team"`
+	NewIssues bool   `json:"new_issues"`
 }
 
 func githubSettings(config map[string]any) githubOptions {
 	opts := githubOptions{Review: true, Assign: true, CI: true, Mention: true}
 	opts.Repos, _ = config["repos"].(string)
-	opts.routerWebhook, _ = config["router_webhook"].(string)
 	for key, dst := range map[string]*bool{"review": &opts.Review, "assign": &opts.Assign, "ci": &opts.CI, "mention": &opts.Mention, "team": &opts.Team, "new_issues": &opts.NewIssues} {
 		if b, ok := config[key].(bool); ok {
 			*dst = b
@@ -129,8 +126,6 @@ func (o githubOptions) needs(kind string) bool {
 		return o.Mention
 	case "team":
 		return o.Team
-	case "new_issue":
-		return o.NewIssues
 	}
 	return false
 }
@@ -234,7 +229,6 @@ func githubSubjectAt(ctx context.Context, g *githubClient, it githubItem) (githu
 
 func githubApplySubject(it githubItem, subject githubSubject, login string) githubItem {
 	it.Actor = subject.User.Login
-	it.directReview = it.Kind == "review" && it.Type == "PullRequest" && subject.State == "open" && githubIncludesUser(subject.RequestedReviewers, login)
 	if it.Kind == "review" && subject.Head.SHA != "" {
 		it.Version += ":" + subject.Head.SHA
 	}
@@ -272,24 +266,17 @@ func githubIncludesUser(users []githubUser, login string) bool {
 	return false
 }
 
-type githubReadResult struct {
-	items      []githubItem
-	candidates []githubItem
-	warning    error
-}
-
-func githubReadItems(ctx context.Context, g *githubClient, login string, opts githubOptions, previous []githubItem, now time.Time) (githubReadResult, error) {
+func githubReadItems(ctx context.Context, g *githubClient, login string, opts githubOptions, previous []githubItem, now time.Time) ([]githubItem, error) {
 	q := url.Values{"all": {"true"}, "since": {now.Add(-githubRetention).Format(time.RFC3339)}, "per_page": {"100"}}
 	notifications, err := githubList[githubNotification](ctx, g, githubQuery("/notifications", q))
 	if err != nil {
-		return githubReadResult{}, err
+		return nil, err
 	}
 	old := make(map[string]githubItem, len(previous))
 	for _, it := range previous {
 		old[it.ID] = it
 	}
 	items := make(map[string]githubItem)
-	var result githubReadResult
 	for _, n := range notifications {
 		it, ok := notificationItem(n, opts)
 		if !ok {
@@ -302,39 +289,26 @@ func githubReadItems(ctx context.Context, g *githubClient, login string, opts gi
 			subject, err := githubSubjectAt(ctx, g, it)
 			if err != nil {
 				if err := githubItemError(ctx, it.ID, err, items, old); err != nil {
-					return result, err
+					return nil, err
 				}
 				continue
 			}
 			it = githubApplySubject(it, subject, login)
 		}
 		items[it.ID] = it
-		if it.directReview && opts.Review {
-			result.candidates = append(result.candidates, it)
-		}
 	}
 	if err := githubOwnFailures(ctx, g, login, opts, items, old); err != nil {
-		return result, err
+		return nil, err
 	}
-	if opts.NewIssues {
-		opened, cached, warning, err := githubNewIssues(ctx, g, opts, previous, now.Add(-githubRetention))
-		result.warning = warning
-		if err != nil {
-			return result, err
-		}
-		githubMergeNewIssues(items, opened)
-		githubMergeNewIssues(items, cached)
-		result.candidates = append(result.candidates, opened...)
-	}
-	result.items = make([]githubItem, 0, len(items))
+	result := make([]githubItem, 0, len(items))
 	for _, it := range items {
-		result.items = append(result.items, it)
+		result = append(result, it)
 	}
-	sort.Slice(result.items, func(i, j int) bool {
-		if result.items[i].At.Equal(result.items[j].At) {
-			return result.items[i].ID < result.items[j].ID
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].At.Equal(result[j].At) {
+			return result[i].ID < result[j].ID
 		}
-		return result.items[i].At.After(result.items[j].At)
+		return result[i].At.After(result[j].At)
 	})
 	return result, nil
 }
