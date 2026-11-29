@@ -1,0 +1,32 @@
+{
+  "manifest_version": 1,
+  "id": "github",
+  "name": "GitHub",
+  "version": "0.1.0",
+  "description": "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态，发表评论或发给 Collie。",
+  "icon": "icon.svg",
+  "engines": {"collie_protocol": 1},
+  "runtime": {
+    "command": {
+      "darwin-arm64": "bin/github-darwin-arm64",
+      "linux-amd64": "bin/github-linux-amd64"
+    }
+  },
+  "requires": ["gh"],
+  "contributes": {
+    "connector": {"id": "github", "capabilities": ["status", "inbox_items"]}
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "repos": {"type": "string", "title": "只收这些仓库", "description": "owner/name 或 owner/*，可用逗号分隔。留空接收所有仓库。"},
+      "review": {"type": "boolean", "title": "请你 Review 的 PR", "default": true},
+      "assign": {"type": "boolean", "title": "指派给你的 Issue / PR", "default": true},
+      "ci": {"type": "boolean", "title": "你开的 PR 的 CI 失败", "default": true},
+      "mention": {"type": "boolean", "title": "评论里 @你", "default": true},
+      "team": {"type": "boolean", "title": "@了你所在的团队", "default": false}
+    }
+  },
+  "permissions": {"network": ["api.github.com"]},
+  "defaults": {"machine": "hub"}
+}

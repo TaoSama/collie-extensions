@@ -3,6 +3,7 @@
 | 扩展 | 功能 |
 | --- | --- |
 | [Home Assistant](extensions/homeassistant/README.md) | 白名单设备、能耗指标与确认控制 |
+| [GitHub](extensions/github/README.md) | 收件箱的 Review 请求、指派、CI 失败和通知 |
 | [飞书机器人](extensions/lark-bot/README.md) | 自建应用机器人的消息收发与私聊确认卡 |
 
 ## 开发和本地打包
@@ -12,6 +13,7 @@
 ```sh
 (cd extensions/lark-bot && go build ./... && go vet ./... && go test -race -count=1 ./...)
 (cd extensions/homeassistant && go build ./... && go vet ./... && go test -race -count=1 ./...)
+(cd extensions/github && go build ./... && go vet ./... && go test -race -count=1 ./...)
 python3 scripts/package.py --output dist
 (cd dist && sha256sum -c ./*.sha256)
 ```
