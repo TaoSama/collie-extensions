@@ -47,6 +47,15 @@ func TestSDKOpenAPIRequests(t *testing.T) {
 		}
 		httpJSON(t, w, map[string]any{"code": 0, "bot": map[string]string{"open_id": "ou_robot"}})
 	})
+	mux.HandleFunc("/open-apis/application/v6/applications/me", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer test-token" ||
+			r.URL.Query().Get("user_id_type") != "open_id" || r.URL.Query().Get("lang") != "zh_cn" {
+			t.Error("application creator request used wrong credentials or ID type")
+		}
+		httpJSON(t, w, map[string]any{"code": 0, "data": map[string]any{
+			"app": map[string]string{"app_id": "cli_fixture", "creator_id": "ou_owner"},
+		}})
+	})
 	mux.HandleFunc("/open-apis/im/v1/messages", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("receive_id_type") != "chat_id" {
 			t.Error("create did not send to a chat ID")
@@ -81,6 +90,9 @@ func TestSDKOpenAPIRequests(t *testing.T) {
 	ctx := context.Background()
 	if botID, err := sdk.identity(ctx); err != nil || botID != "ou_robot" {
 		t.Fatalf("failed to fetch verified identity: %s %v", botID, err)
+	}
+	if owner, err := sdk.applicationCreator(ctx); err != nil || owner != "ou_owner" {
+		t.Fatalf("failed to fetch the application creator: %s %v", owner, err)
 	}
 	data, err := renderCard("**完成**", nil, "")
 	if err != nil {

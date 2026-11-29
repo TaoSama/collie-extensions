@@ -51,6 +51,16 @@ func (b *bot) restore() {
 	if !found {
 		return
 	}
+	if creds.RegisteredOwner {
+		route, exists, err := getRecord[ownerRoute](b.store, bucketMeta, ownerRouteKey)
+		if err != nil || exists && !route.valid() {
+			b.setStartupError("无法恢复主人私聊路由，请重新登录")
+			return
+		}
+		if exists {
+			route.apply(&creds)
+		}
+	}
 	if b.appID != "" && b.appID != creds.AppID {
 		b.mu.Lock()
 		b.pairingHint = "App ID 已变更，请重新登录并配对"
@@ -82,7 +92,7 @@ func (b *bot) loadCredentials(ctx context.Context) (credentials, bool, error) {
 	err = json.Unmarshal(raw, &creds)
 	if err != nil || !appIDPattern.MatchString(creds.AppID) || creds.Secret == "" ||
 		!platformID(creds.BotID, "ou_") || !platformID(creds.Binding.Owner, "ou_") ||
-		!safeID(creds.Binding.ID) || !platformID(creds.OwnerChat, "oc_") || creds.Tenant == "" ||
+		creds.Binding.Owner == creds.BotID || !safeID(creds.Binding.ID) || !creds.validOwnerRoute() ||
 		creds.PairedAt.IsZero() || len(creds.CardKey) != 64 {
 		return credentials{}, false, errors.New("机器人绑定数据无效")
 	}
@@ -171,7 +181,9 @@ func (b *bot) login(ctx context.Context, req loginParams) (loginStep, *rpcError)
 	}
 	if p.registration != nil {
 		b.mu.Unlock()
-		return b.pollRegistration(ctx, p)
+		step, err := b.pollRegistration(ctx, p)
+		committed = step.Done
+		return step, err
 	}
 	if p.fallback != "" && req.Secret == "" {
 		out := p.prompt(p.fallback)
@@ -197,7 +209,7 @@ func (b *bot) login(ctx context.Context, req loginParams) (loginStep, *rpcError)
 			return out, nil
 		}
 		b.mu.Unlock()
-		return b.validatePairing(ctx, p, strings.TrimSpace(req.Secret))
+		return b.preparePairing(ctx, p, strings.TrimSpace(req.Secret), "")
 	}
 	if !sameCode(strings.TrimSpace(req.Secret), p.code) || p.creds.Binding.Owner == "" {
 		out := p.prompt("请从飞书私聊发送配对消息，然后在这里输入同一验证码")
@@ -229,11 +241,19 @@ func (p *pairing) prompt(message string) loginStep {
 	return out
 }
 
-func (b *bot) validatePairing(ctx context.Context, p *pairing, secret string) (loginStep, *rpcError) {
+func (b *bot) preparePairing(ctx context.Context, p *pairing, secret, creator string) (loginStep, *rpcError) {
 	ctx, cancel := context.WithTimeout(ctx, apiTimeout)
 	defer cancel()
 	api := b.factory.open(p.appID, secret)
 	botID, err := api.identity(ctx)
+	verifiedOwner := ""
+	if err == nil && platformID(botID, "ou_") && creator != botID && platformID(creator, "ou_") {
+		if appCreator, checkErr := api.applicationCreator(ctx); checkErr == nil && appCreator == creator {
+			verifiedOwner = creator
+		} else {
+			logFailure("飞书注册创建人未通过核对，改用私聊配对")
+		}
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.pairing != p {
@@ -242,9 +262,13 @@ func (b *bot) validatePairing(ctx context.Context, p *pairing, secret string) (l
 	if err != nil || !platformID(botID, "ou_") {
 		return p.prompt("无法验证应用凭证或获取机器人身份，请检查应用设置"), nil
 	}
-	code, err := randomHex(12)
-	if err != nil {
-		return loginStep{}, internalError("无法生成配对验证码")
+	code := ""
+	if verifiedOwner == "" {
+		var err error
+		code, err = randomHex(12)
+		if err != nil {
+			return loginStep{}, internalError("无法生成配对验证码")
+		}
 	}
 	id, err := randomHex(16)
 	if err != nil {
@@ -255,10 +279,17 @@ func (b *bot) validatePairing(ctx context.Context, p *pairing, secret string) (l
 		return loginStep{}, internalError("无法生成卡片校验密钥")
 	}
 	p.target = b.createEndpoint(p.appID, api)
-	p.source = p.target
-	p.creds = credentials{AppID: p.appID, Secret: secret, BotID: botID, Binding: binding{ID: id}, CardKey: key}
+	p.creds = credentials{
+		AppID: p.appID, Secret: secret, BotID: botID,
+		Binding: binding{ID: id, Owner: verifiedOwner}, CardKey: key, RegisteredOwner: verifiedOwner != "",
+	}
 	p.code, p.started = code, time.Now()
 	p.expires = p.started.Add(pairTTL)
+	if p.creds.RegisteredOwner {
+		// Keep the socket offline until the verified binding has been saved.
+		return loginStep{}, nil
+	}
+	p.source = p.target
 	// One live socket per application. Reuse the verified socket for proof,
 	// then switch credentials only after the new binding has been saved.
 	if old := b.active; old != nil && old.AppID == p.appID && old.BotID == botID && old.endpoint.online.Load() {

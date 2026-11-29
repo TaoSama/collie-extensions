@@ -81,6 +81,35 @@ func (sdk *sdkBot) identity(ctx context.Context) (string, error) {
 	return body.Bot.OpenID, nil
 }
 
+func (sdk *sdkBot) applicationCreator(ctx context.Context) (string, error) {
+	token, err := sdk.tenantToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	query := larkcore.QueryParams{}
+	query.Set("user_id_type", "open_id")
+	query.Set("lang", "zh_cn")
+	resp, err := larkcore.Request(ctx, &larkcore.ApiReq{
+		HttpMethod: http.MethodGet, ApiPath: "/open-apis/application/v6/applications/me", QueryParams: query,
+		SupportedAccessTokenTypes: []larkcore.AccessTokenType{larkcore.AccessTokenTypeTenant},
+	}, sdk.config, larkcore.WithTenantAccessToken(token))
+	var body struct {
+		Code *int `json:"code"`
+		Data struct {
+			App struct {
+				ID      string `json:"app_id"`
+				Creator string `json:"creator_id"`
+			} `json:"app"`
+		} `json:"data"`
+	}
+	if err != nil || resp.StatusCode != http.StatusOK || json.Unmarshal(resp.RawBody, &body) != nil ||
+		body.Code == nil || *body.Code != 0 || body.Data.App.ID != sdk.config.AppId ||
+		!platformID(body.Data.App.Creator, "ou_") {
+		return "", errors.New("无法核对应用创建人")
+	}
+	return body.Data.App.Creator, nil
+}
+
 func (sdk *sdkBot) tenantToken(ctx context.Context) (string, error) {
 	sdk.authMu.Lock()
 	defer sdk.authMu.Unlock()

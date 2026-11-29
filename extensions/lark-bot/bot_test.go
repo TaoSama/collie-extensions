@@ -79,6 +79,12 @@ type fixturePlatform struct {
 	updates    []payload
 	sendErr    func(int, payload) *rpcError
 	beforeSend func(context.Context, payload)
+	creator    string
+	creatorErr error
+}
+
+func (p *fixturePlatform) applicationCreator(context.Context) (string, error) {
+	return p.creator, p.creatorErr
 }
 
 func (*fixturePlatform) listen(ctx context.Context, _ func(*larkim.P2MessageReceiveV1) error,

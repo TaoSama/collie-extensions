@@ -129,6 +129,9 @@ func (s *store) retainBinding(id string, preserveLegacy bool) error {
 				}
 			}
 		}
+		if err := meta.Delete([]byte(ownerRouteKey)); err != nil {
+			return err
+		}
 		return meta.Put(key, []byte(id))
 	})
 }

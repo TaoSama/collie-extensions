@@ -38,6 +38,7 @@ type platformFactory interface {
 
 type platform interface {
 	identity(context.Context) (string, error)
+	applicationCreator(context.Context) (string, error)
 	listen(context.Context, func(*larkim.P2MessageReceiveV1) error, func(*callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error), func(bool))
 	send(context.Context, string, string, string, payload) (string, *rpcError)
 	update(context.Context, string, payload) *rpcError
@@ -45,15 +46,16 @@ type platform interface {
 }
 
 type credentials struct {
-	AppID       string    `json:"app_id"`
-	Secret      string    `json:"app_secret"`
-	BotID       string    `json:"bot_id"`
-	Tenant      string    `json:"tenant"`
-	OwnerTenant string    `json:"owner_tenant,omitempty"`
-	Binding     binding   `json:"binding"`
-	OwnerChat   string    `json:"owner_chat"`
-	PairedAt    time.Time `json:"paired_at"`
-	CardKey     string    `json:"card_key"`
+	AppID           string    `json:"app_id"`
+	Secret          string    `json:"app_secret"`
+	BotID           string    `json:"bot_id"`
+	Tenant          string    `json:"tenant"`
+	OwnerTenant     string    `json:"owner_tenant,omitempty"`
+	Binding         binding   `json:"binding"`
+	OwnerChat       string    `json:"owner_chat"`
+	RegisteredOwner bool      `json:"registered_owner,omitempty"`
+	PairedAt        time.Time `json:"paired_at"`
+	CardKey         string    `json:"card_key"`
 }
 
 type endpoint struct {
@@ -241,6 +243,9 @@ func (b *bot) status() status {
 	phase := "长连接未就绪"
 	if active.endpoint.online.Load() {
 		phase = "长连接已建立"
+		if active.RegisteredOwner && active.OwnerChat == "" {
+			phase += " · 等待主人首条私聊"
+		}
 	}
 	return status{State: "ok", Account: "飞书机器人", AccountID: active.BotID,
 		Binding: &active.Binding, Detail: map[string]any{"phase": phase}}

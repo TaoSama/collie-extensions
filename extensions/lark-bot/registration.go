@@ -48,7 +48,8 @@ type registrationResponse struct {
 	Secret     string `json:"client_secret"`
 	Error      string `json:"error"`
 	UserInfo   struct {
-		Brand string `json:"tenant_brand"`
+		Brand  string `json:"tenant_brand"`
+		OpenID string `json:"open_id"`
 	} `json:"user_info"`
 }
 
@@ -58,6 +59,7 @@ type registration struct {
 	interval   int
 	nextPoll   time.Time
 	secret     string
+	creator    string
 }
 
 // Transport errors can quote an untrusted redirect or response. Keep only
@@ -88,7 +90,7 @@ var registrationErrorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 func logRegistrationFailure(stage string, data registrationResponse, err error) {
 	code := data.Error
 	if code != "" && (!registrationErrorCode.MatchString(code) || code == data.Secret ||
-		code == data.DeviceCode || code == data.UserCode || code == data.AppID) {
+		code == data.DeviceCode || code == data.UserCode || code == data.AppID || code == data.UserInfo.OpenID) {
 		code = "invalid_error_code"
 	}
 	logFailure(fmt.Sprintf("飞书应用注册 %s 失败 code=%q err=%v", stage, code, err))
@@ -219,19 +221,31 @@ func (b *bot) pollRegistration(ctx context.Context, p *pairing) (loginStep, *rpc
 			logRegistrationFailure("poll", data, errors.New("invalid application credentials"))
 			return b.registrationFallback(p, "飞书返回的应用凭证无效"), nil
 		}
-		r.secret = data.Secret
+		r.secret, r.creator = data.Secret, data.UserInfo.OpenID
 	}
-	step, err := b.validatePairing(ctx, p, r.secret)
-	if err != nil {
-		return step, err
+	if p.target == nil {
+		step, err := b.preparePairing(ctx, p, r.secret, r.creator)
+		if err != nil {
+			return step, err
+		}
+		if step.Error != "" {
+			return p.registrationPrompt("应用已创建，等待机器人身份可用。若持续等待，请在飞书开放平台检查应用状态"), nil
+		}
+		if !p.creds.RegisteredOwner {
+			b.mu.Lock()
+			p.registration = nil
+			b.mu.Unlock()
+			return step, nil
+		}
 	}
-	if step.Error != "" {
-		return p.registrationPrompt("应用已创建，等待机器人身份可用。若持续等待，请在飞书开放平台检查应用状态"), nil
+
+	creds := p.creds
+	creds.PairedAt = time.Now().UTC().Truncate(time.Millisecond)
+	step, err := b.commitPairing(ctx, p, creds)
+	if err != nil && b.pairing == p {
+		return p.registrationPrompt("暂时无法保存登录，请稍后重试"), nil
 	}
-	b.mu.Lock()
-	p.registration = nil
-	b.mu.Unlock()
-	return step, nil
+	return step, err
 }
 
 func (b *bot) registrationFallback(p *pairing, message string) loginStep {
@@ -241,6 +255,12 @@ func (b *bot) registrationFallback(p *pairing, message string) loginStep {
 }
 
 func (p *pairing) registrationFallbackLocked(message string) loginStep {
+	if p.target != nil {
+		// A save failure can leave an unused endpoint attached to this step.
+		p.target.cancel()
+		p.target, p.source = nil, nil
+		p.creds = credentials{}
+	}
 	p.registration = nil
 	p.expires = time.Now().Add(pairTTL)
 	if p.appID == "" {

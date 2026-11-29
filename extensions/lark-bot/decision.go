@@ -101,7 +101,7 @@ func (b *bot) onClick(ep *endpoint, event *callback.CardActionTriggerEvent) (*ca
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	a := b.active
-	if a == nil || ep != a.endpoint || event.EventV2Base.Header.AppID != a.AppID || event.EventV2Base.Header.TenantKey != a.Tenant ||
+	if a == nil || a.OwnerChat == "" || ep != a.endpoint || event.EventV2Base.Header.AppID != a.AppID || event.EventV2Base.Header.TenantKey != a.Tenant ||
 		click.Operator.OpenID != a.Binding.Owner || click.Context.OpenChatID != a.OwnerChat ||
 		get(click.Operator.TenantKey) != "" && a.OwnerTenant != "" && get(click.Operator.TenantKey) != a.OwnerTenant {
 		return denied, nil

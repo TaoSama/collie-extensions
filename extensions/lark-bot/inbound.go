@@ -136,8 +136,14 @@ func (b *bot) onMessage(ep *endpoint, event *larkim.P2MessageReceiveV1) error {
 	if !valid || in.appID != ep.appID || in.ChatKind == "group" && !b.decisions {
 		return nil
 	}
+	var learned bool
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	defer func() {
+		b.mu.Unlock()
+		if learned {
+			b.notify("status")
+		}
+	}()
 	if strings.HasPrefix(strings.TrimSpace(in.Text), pairPrefix) {
 		if in.ChatKind == "dm" {
 			b.provePairingLocked(ep, in)
@@ -145,10 +151,23 @@ func (b *bot) onMessage(ep *endpoint, event *larkim.P2MessageReceiveV1) error {
 		return nil
 	}
 	a := b.active
-	if a == nil || a.endpoint != ep || a.Tenant != in.tenant || in.Sender == a.BotID || in.at.Before(a.PairedAt) {
+	if a == nil || a.endpoint != ep || in.Sender == a.BotID || in.at.Before(a.PairedAt) {
 		return nil
 	}
 	owner := in.Sender == a.Binding.Owner
+	var firstRoute *ownerRoute
+	if a.RegisteredOwner && a.OwnerChat == "" {
+		if !owner || in.ChatKind != "dm" {
+			return nil
+		}
+		firstRoute = &ownerRoute{Chat: in.chat, Tenant: in.tenant, OwnerTenant: in.senderTenant}
+		updated := *a
+		firstRoute.apply(&updated.credentials)
+		a = &updated
+	}
+	if a.Tenant != in.tenant {
+		return nil
+	}
 	if owner && in.senderTenant != "" && a.OwnerTenant != "" && in.senderTenant != a.OwnerTenant {
 		return nil
 	}
@@ -170,9 +189,13 @@ func (b *bot) onMessage(ep *endpoint, event *larkim.P2MessageReceiveV1) error {
 		}
 		in.Text = in.Text[:end] + "…"
 	}
-	if err := b.store.enqueue(a.Binding.ID, in.message, in.at); err != nil {
+	if err := b.store.enqueue(a.Binding.ID, in.message, in.at, firstRoute); err != nil {
 		logFailure("无法持久保存飞书入站消息")
 		return errInboundWrite
+	}
+	if firstRoute != nil {
+		b.active = a
+		learned = true
 	}
 	signal(b.inboxWake)
 	return nil
@@ -195,7 +218,7 @@ func (b *bot) provePairingLocked(ep *endpoint, in incoming) {
 	p.creds.OwnerChat = in.chat
 }
 
-func (s *store) enqueue(bindingID string, m message, at time.Time) error {
+func (s *store) enqueue(bindingID string, m message, at time.Time, firstRoute *ownerRoute) error {
 	key := bindingID + "/" + m.ID
 	return s.db.Update(func(tx *bolt.Tx) error {
 		seen := tx.Bucket([]byte(bucketSeen))
@@ -205,6 +228,11 @@ func (s *store) enqueue(bindingID string, m message, at time.Time) error {
 		inbox := tx.Bucket([]byte(bucketInbox))
 		if inbox.Stats().KeyN >= maxInbox {
 			return errQueueFull
+		}
+		if firstRoute != nil {
+			if err := putRecord(tx, bucketMeta, ownerRouteKey, firstRoute); err != nil {
+				return err
+			}
 		}
 		if err := putRecord(tx, bucketChats, m.ChatID, route{Kind: m.ChatKind}); err != nil {
 			return err
