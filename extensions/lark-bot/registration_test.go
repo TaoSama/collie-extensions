@@ -202,3 +202,12 @@ func TestRegistrationLogsSafeFailureDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestExistingAppLoginIgnoresSignupAvatar(t *testing.T) {
+	b := fixtureBot(t, t.TempDir(), "cli_existing", nil, &fixtureHost{}, &fixturePlatform{})
+	defer b.close()
+	step, err := b.login(context.Background(), loginParams{AvatarURL: "https://collie.example.com/registration-avatar/fixture/avatar.jpg"})
+	if err != nil || step.Kind != "secret" || step.Label != "App Secret" || b.pairing.registration != nil {
+		t.Fatalf("existing app did not proceed to its usual secret step: %+v %v", step, err)
+	}
+}

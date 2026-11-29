@@ -148,9 +148,9 @@ func (b *bot) login(ctx context.Context, req loginParams) (loginStep, *rpcError)
 	b.mu.Lock()
 	p := b.pairing
 	create := req.Step == "" && b.createApp && b.appID == "" && b.active == nil
-	if req.AvatarURL != "" && (!create || !validAvatarURL(req.AvatarURL)) {
+	if req.AvatarURL != "" && req.Step != "" {
 		b.mu.Unlock()
-		return loginStep{}, failure("invalid_params", "上传的头像仅可用于扫码创建应用，请重新选择登录方式")
+		return loginStep{}, failure("invalid_params", "头像只能在开始登录时提交")
 	}
 	if req.Step == "" {
 		avatar := req.AvatarURL
