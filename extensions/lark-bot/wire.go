@@ -226,8 +226,9 @@ type status struct {
 
 type loginParams struct {
 	contribution
-	Step   string `json:"step"`
-	Secret string `json:"secret"`
+	Step      string `json:"step"`
+	Secret    string `json:"secret"`
+	AvatarURL string `json:"signup_avatar_url"`
 }
 
 type loginStep struct {
@@ -240,6 +241,9 @@ type loginStep struct {
 	Done     bool   `json:"done,omitempty"`
 	Account  string `json:"account,omitempty"`
 	Label    string `json:"label,omitempty"`
+
+	RegistrationComplete bool `json:"registration_complete,omitempty"`
+	RegistrationTTL      int  `json:"registration_ttl,omitempty"`
 }
 
 type secretBlob struct {

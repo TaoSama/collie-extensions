@@ -55,12 +55,13 @@ type registrationResponse struct {
 }
 
 type registration struct {
-	deviceCode string
-	url        string
-	interval   int
-	nextPoll   time.Time
-	secret     string
-	creator    string
+	deviceCode   string
+	url          string
+	interval     int
+	nextPoll     time.Time
+	secret       string
+	creator      string
+	hostedAvatar bool
 }
 
 // Transport errors can quote an untrusted redirect or response. Keep only
@@ -126,7 +127,7 @@ func (r appRegistrar) exchange(ctx context.Context, form url.Values) (registrati
 	return data, nil
 }
 
-func (b *bot) startRegistration(ctx context.Context, p *pairing) loginStep {
+func (b *bot) startRegistration(ctx context.Context, p *pairing, avatar string, hostedAvatar bool) loginStep {
 	data, err := b.registrar.exchange(ctx, url.Values{
 		"action":            {"begin"},
 		"archetype":         {"PersonalAgent"},
@@ -153,7 +154,7 @@ func (b *bot) startRegistration(ctx context.Context, p *pairing) loginStep {
 	if seconds > 0 && seconds < int(pairTTL/time.Second) {
 		expiry = time.Duration(seconds) * time.Second
 	}
-	link, err := registrationLink(data.VerificationURL, data.UserCode, b.signupName, b.signupAvatar)
+	link, err := registrationLink(data.VerificationURL, data.UserCode, b.signupName, avatar)
 	if err != nil {
 		logRegistrationFailure("begin", data, err)
 		return p.prompt("无法生成飞书扫码链接，请重试或输入已有应用的 App ID")
@@ -162,19 +163,27 @@ func (b *bot) startRegistration(ctx context.Context, p *pairing) loginStep {
 	b.mu.Lock()
 	p.expires = now.Add(expiry)
 	p.registration = &registration{
-		deviceCode: data.DeviceCode,
-		url:        link,
-		interval:   interval,
-		nextPoll:   now.Add(time.Duration(interval) * time.Second),
+		deviceCode:   data.DeviceCode,
+		url:          link,
+		interval:     interval,
+		nextPoll:     now.Add(time.Duration(interval) * time.Second),
+		hostedAvatar: hostedAvatar,
 	}
 	b.mu.Unlock()
 	return p.registrationPrompt("")
 }
 
 func (p *pairing) registrationPrompt(message string) loginStep {
+	r := p.registration
+	if r.secret != "" && r.hostedAvatar {
+		return loginStep{Step: p.step, Kind: "qr", Interval: r.interval, Error: message,
+			Hint: "正在核对机器人身份并绑定", RegistrationComplete: true}
+	}
 	return loginStep{
-		Step: p.step, Kind: "qr", URL: p.registration.url, Interval: p.registration.interval, Error: message,
+		Step: p.step, Kind: "qr", URL: r.url, Interval: r.interval, Error: message,
 		Label: "扫码创建飞书应用", Hint: "在飞书确认创建，完成后继续绑定机器人私聊。",
+		RegistrationComplete: r.secret != "",
+		RegistrationTTL:      max(1, int(time.Until(p.expires).Seconds()+1)),
 	}
 }
 
@@ -187,7 +196,13 @@ func (b *bot) pollRegistration(ctx context.Context, p *pairing) (loginStep, *rpc
 	}
 	ctx, cancel := context.WithDeadline(ctx, p.expires)
 	defer cancel()
-	defer func() { r.nextPoll = time.Now().Add(time.Duration(r.interval) * time.Second) }()
+	nextInterval := 0
+	defer func() {
+		if nextInterval == 0 {
+			nextInterval = r.interval
+		}
+		r.nextPoll = time.Now().Add(time.Duration(nextInterval) * time.Second)
+	}()
 	if r.secret == "" {
 		data, err := b.registrar.exchange(ctx, url.Values{"action": {"poll"}, "device_code": {r.deviceCode}})
 		// A malformed response may echo the submitted device code in error.
@@ -228,6 +243,14 @@ func (b *bot) pollRegistration(ctx context.Context, p *pairing) (loginStep, *rpc
 			return b.registrationFallback(p, "飞书返回的应用凭证无效"), nil
 		}
 		r.secret, r.creator = data.Secret, data.UserInfo.OpenID
+		if r.hostedAvatar {
+			// Release the public link before waiting on bot identity or binding.
+			r.url = ""
+			nextInterval = 1
+			created := p.registrationPrompt("")
+			created.Interval = nextInterval
+			return created, nil
+		}
 	}
 	if p.target == nil {
 		step, err := b.preparePairing(ctx, p, r.secret, r.creator)

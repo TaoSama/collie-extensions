@@ -75,10 +75,13 @@ func TestRegistrationBindsOnlyAfterPrivateChatProof(t *testing.T) {
 		}
 		return step
 	}
-	step := call(loginParams{})
+	const hostedAvatar = "https://collie.example.com/registration-avatar/fixture/avatar.jpg"
+	b.signupAvatar = "https://example.com/advanced.jpg"
+	step := call(loginParams{AvatarURL: hostedAvatar})
 	link, err := url.Parse(step.URL)
 	if err != nil || step.Kind != "qr" || step.Interval != 5 || link.Host != "open.feishu.cn" ||
-		link.Query().Get("user_code") != "test + code" {
+		link.Query().Get("user_code") != "test + code" || link.Query().Get("avatar") != hostedAvatar ||
+		step.RegistrationTTL != 90 || step.RegistrationComplete {
 		t.Fatal("unexpected QR step")
 	}
 	params := loginParams{Step: step.Step}
@@ -90,6 +93,11 @@ func TestRegistrationBindsOnlyAfterPrivateChatProof(t *testing.T) {
 		if polled := call(params); polled.Kind != "qr" || polled.Interval != want {
 			t.Fatalf("unexpected pending registration step: interval=%d", polled.Interval)
 		}
+	}
+	b.pairing.registration.nextPoll = time.Time{}
+	created := call(params)
+	if !created.RegistrationComplete || created.URL != "" || created.Interval != 1 || b.pairing.target != nil {
+		t.Fatal("temporary avatar was not released before preparing the binding")
 	}
 	b.pairing.registration.nextPoll = time.Time{}
 	approved := call(params)

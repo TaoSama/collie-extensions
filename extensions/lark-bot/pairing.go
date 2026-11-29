@@ -147,13 +147,22 @@ func (b *bot) login(ctx context.Context, req loginParams) (loginStep, *rpcError)
 	}()
 	b.mu.Lock()
 	p := b.pairing
+	create := req.Step == "" && b.createApp && b.appID == "" && b.active == nil
+	if req.AvatarURL != "" && (!create || !validAvatarURL(req.AvatarURL)) {
+		b.mu.Unlock()
+		return loginStep{}, failure("invalid_params", "上传的头像仅可用于扫码创建应用，请重新选择登录方式")
+	}
 	if req.Step == "" {
-		if b.createApp && b.appID == "" && b.active == nil {
+		avatar := req.AvatarURL
+		if avatar == "" {
+			avatar = b.signupAvatar
+		}
+		if create {
 			if !validBotName(b.signupName) {
 				b.mu.Unlock()
 				return loginStep{}, failure("invalid_params", "请在设置中将创建时的机器人名称改为 64 字以内，且不含控制字符")
 			}
-			if b.signupAvatar != "" && !validAvatarURL(b.signupAvatar) {
+			if avatar != "" && !validAvatarURL(avatar) {
 				b.mu.Unlock()
 				return loginStep{}, failure("invalid_params", "请在设置中填写有效的 HTTPS 头像链接，最多 512 字节")
 			}
@@ -172,8 +181,8 @@ func (b *bot) login(ctx context.Context, req loginParams) (loginStep, *rpcError)
 		b.pairing = p
 		out := p.prompt("")
 		b.mu.Unlock()
-		if b.createApp && appID == "" {
-			return b.startRegistration(ctx, p), nil
+		if create {
+			return b.startRegistration(ctx, p, avatar, req.AvatarURL != ""), nil
 		}
 		return out, nil
 	}
