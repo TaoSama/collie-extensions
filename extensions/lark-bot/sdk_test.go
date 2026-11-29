@@ -47,7 +47,7 @@ func TestSDKOpenAPIRequests(t *testing.T) {
 		}
 		httpJSON(t, w, map[string]any{"code": 0, "bot": map[string]string{"open_id": "ou_robot"}})
 	})
-	mux.HandleFunc("/open-apis/application/v6/applications/me", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/open-apis/application/v6/applications/cli_fixture", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer test-token" ||
 			r.URL.Query().Get("user_id_type") != "open_id" || r.URL.Query().Get("lang") != "zh_cn" {
 			t.Error("application creator request used wrong credentials or ID type")
@@ -354,5 +354,41 @@ func TestWebSocketBackoffResetsAfterConnection(t *testing.T) {
 	delay, next = wsBackoff(32*time.Second, false)
 	if delay != 32*time.Second || next != time.Minute {
 		t.Fatalf("failed connection did not retain capped backoff: %v, %v", delay, next)
+	}
+}
+
+func TestApplicationCreatorRetainsSafePlatformDiagnostics(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"HTTP rejection", http.StatusForbidden, `{"code":210508,"msg":"untrusted-ou_private"}`, "reason=http_error http_status=403 platform_code=210508"},
+		{"platform rejection", http.StatusOK, `{"code":210503,"msg":"untrusted-ou_private"}`, "reason=platform_error http_status=200 platform_code=210503"},
+		{"another application", http.StatusOK, `{"code":0,"data":{"app":{"app_id":"cli_untrusted","creator_id":"ou_private"}}}`, "reason=unexpected_application http_status=200 platform_code=0"},
+		{"non-JSON", http.StatusBadGateway, "untrusted-ou_private", "reason=http_error http_status=502 platform_code=unavailable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+					httpJSON(t, w, map[string]any{"code": 0, "tenant_access_token": "fixture-token", "expire": 7200})
+					return
+				}
+				if r.URL.Path != "/open-apis/application/v6/applications/cli_fixture" {
+					t.Error("creator lookup did not address the new application")
+				}
+				w.WriteHeader(tc.status)
+				if _, err := io.WriteString(w, tc.body); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			sdk := (sdkFactory{baseURL: server.URL, client: server.Client()}).open("cli_fixture", fakeSecret)
+			if id, err := sdk.applicationCreator(context.Background()); id != "" || err == nil || err.Error() != tc.want {
+				t.Fatal("creator lookup did not return safe diagnostics")
+			}
+		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -242,16 +243,34 @@ func (p *pairing) prompt(message string) loginStep {
 }
 
 func (b *bot) preparePairing(ctx context.Context, p *pairing, secret, creator string) (loginStep, *rpcError) {
-	ctx, cancel := context.WithTimeout(ctx, apiTimeout)
-	defer cancel()
 	api := b.factory.open(p.appID, secret)
-	botID, err := api.identity(ctx)
+	identityCtx, cancelIdentity := context.WithTimeout(ctx, apiTimeout)
+	botID, err := api.identity(identityCtx)
+	cancelIdentity()
 	verifiedOwner := ""
-	if err == nil && platformID(botID, "ou_") && creator != botID && platformID(creator, "ou_") {
-		if appCreator, checkErr := api.applicationCreator(ctx); checkErr == nil && appCreator == creator {
-			verifiedOwner = creator
-		} else {
-			logFailure("飞书注册创建人未通过核对，改用私聊配对")
+	if err == nil && platformID(botID, "ou_") && p.registration != nil {
+		switch {
+		case creator == "":
+			logFailure("飞书注册回退私聊配对 reason=missing_registration_owner platform_code=unavailable")
+		case creator == botID || !platformID(creator, "ou_"):
+			logFailure("飞书注册回退私聊配对 reason=invalid_registration_owner platform_code=unavailable")
+		default:
+			creatorCtx, cancelCreator := context.WithTimeout(ctx, apiTimeout)
+			appCreator, checkErr := api.applicationCreator(creatorCtx)
+			cancelCreator()
+			switch {
+			case checkErr != nil:
+				var lookupErr creatorLookupError
+				if errors.As(checkErr, &lookupErr) {
+					logFailure(fmt.Sprintf("飞书注册回退私聊配对 %v", lookupErr))
+				} else {
+					logFailure("飞书注册回退私聊配对 reason=lookup_failed platform_code=unavailable")
+				}
+			case appCreator != creator:
+				logFailure("飞书注册回退私聊配对 reason=creator_mismatch platform_code=0")
+			default:
+				verifiedOwner = creator
+			}
 		}
 	}
 	b.mu.Lock()

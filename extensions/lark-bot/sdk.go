@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -81,18 +82,36 @@ func (sdk *sdkBot) identity(ctx context.Context) (string, error) {
 	return body.Bot.OpenID, nil
 }
 
+// creatorLookupError contains only diagnostics safe to report to the host.
+type creatorLookupError struct {
+	reason string
+	status int
+	code   *int
+}
+
+func (e creatorLookupError) Error() string {
+	if e.code == nil {
+		return fmt.Sprintf("reason=%s http_status=%d platform_code=unavailable", e.reason, e.status)
+	}
+	return fmt.Sprintf("reason=%s http_status=%d platform_code=%d", e.reason, e.status, *e.code)
+}
+
 func (sdk *sdkBot) applicationCreator(ctx context.Context) (string, error) {
 	token, err := sdk.tenantToken(ctx)
 	if err != nil {
-		return "", err
+		return "", creatorLookupError{reason: "tenant_token_unavailable"}
 	}
 	query := larkcore.QueryParams{}
 	query.Set("user_id_type", "open_id")
 	query.Set("lang", "zh_cn")
 	resp, err := larkcore.Request(ctx, &larkcore.ApiReq{
-		HttpMethod: http.MethodGet, ApiPath: "/open-apis/application/v6/applications/me", QueryParams: query,
+		HttpMethod: http.MethodGet, ApiPath: "/open-apis/application/v6/applications/:app_id",
+		PathParams: larkcore.PathParams{"app_id": sdk.config.AppId}, QueryParams: query,
 		SupportedAccessTokenTypes: []larkcore.AccessTokenType{larkcore.AccessTokenTypeTenant},
 	}, sdk.config, larkcore.WithTenantAccessToken(token))
+	if err != nil {
+		return "", creatorLookupError{reason: "request_failed"}
+	}
 	var body struct {
 		Code *int `json:"code"`
 		Data struct {
@@ -102,12 +121,23 @@ func (sdk *sdkBot) applicationCreator(ctx context.Context) (string, error) {
 			} `json:"app"`
 		} `json:"data"`
 	}
-	if err != nil || resp.StatusCode != http.StatusOK || json.Unmarshal(resp.RawBody, &body) != nil ||
-		body.Code == nil || *body.Code != 0 || body.Data.App.ID != sdk.config.AppId ||
-		!platformID(body.Data.App.Creator, "ou_") {
-		return "", errors.New("无法核对应用创建人")
+	decodeErr := json.Unmarshal(resp.RawBody, &body)
+	failure := creatorLookupError{status: resp.StatusCode, code: body.Code}
+	switch {
+	case resp.StatusCode != http.StatusOK:
+		failure.reason = "http_error"
+	case decodeErr != nil || body.Code == nil:
+		failure.reason = "invalid_response"
+	case *body.Code != 0:
+		failure.reason = "platform_error"
+	case body.Data.App.ID != sdk.config.AppId:
+		failure.reason = "unexpected_application"
+	case !platformID(body.Data.App.Creator, "ou_"):
+		failure.reason = "invalid_creator"
+	default:
+		return body.Data.App.Creator, nil
 	}
-	return body.Data.App.Creator, nil
+	return "", failure
 }
 
 func (sdk *sdkBot) tenantToken(ctx context.Context) (string, error) {

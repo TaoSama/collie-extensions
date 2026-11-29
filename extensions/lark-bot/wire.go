@@ -14,7 +14,7 @@ import (
 
 const (
 	extensionID = "lark-bot"
-	version     = "0.1.2"
+	version     = "0.1.3"
 	capDecision = "decision_respond"
 	maxFrame    = 64 << 20
 )

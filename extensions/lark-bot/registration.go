@@ -242,8 +242,13 @@ func (b *bot) pollRegistration(ctx context.Context, p *pairing) (loginStep, *rpc
 	creds := p.creds
 	creds.PairedAt = time.Now().UTC().Truncate(time.Millisecond)
 	step, err := b.commitPairing(ctx, p, creds)
-	if err != nil && b.pairing == p {
-		return p.registrationPrompt("暂时无法保存登录，请稍后重试"), nil
+	if err != nil {
+		b.mu.RLock()
+		retry := b.pairing == p
+		b.mu.RUnlock()
+		if retry {
+			return p.registrationPrompt("暂时无法保存登录，请稍后重试"), nil
+		}
 	}
 	return step, err
 }
