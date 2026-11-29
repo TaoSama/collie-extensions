@@ -183,6 +183,7 @@ type githubDetail struct {
 }
 
 type githubTimelineEvent struct {
+	ID                    int64
 	Event, Body, State    string
 	Actor, User, Assignee githubUser
 	RequestedTeam         struct{ Slug string } `json:"requested_team"`

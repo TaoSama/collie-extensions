@@ -24,7 +24,9 @@
       "assign": {"type": "boolean", "title": "指派给你的 Issue / PR", "default": true},
       "ci": {"type": "boolean", "title": "你开的 PR 的 CI 失败", "default": true},
       "mention": {"type": "boolean", "title": "评论里 @你", "default": true},
-      "team": {"type": "boolean", "title": "@了你所在的团队", "default": false}
+      "team": {"type": "boolean", "title": "@了你所在的团队", "default": false},
+      "new_issues": {"type": "boolean", "title": "这些仓库的新 Issue", "description": "轮询仓库范围中逐个填写的 owner/name，包括自己创建的 Issue。", "default": false},
+      "router_webhook": {"type": "string", "title": "Router GitHub Webhook", "description": "填写 Collie 生成的完整 GitHub Webhook URL，开启评审请求和新建 Issue 的自动投递。", "x-secret": true}
     }
   },
   "permissions": {"network": ["api.github.com"]},

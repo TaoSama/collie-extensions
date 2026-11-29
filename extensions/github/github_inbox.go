@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,7 @@ type githubSnapshot struct {
 	At     time.Time             `json:"at"`
 	Items  []githubItem          `json:"items"`
 	Done   map[string]githubDone `json:"done"`
+	Router githubRouterState     `json:"router"`
 }
 
 type githubInbox struct {
@@ -41,10 +43,11 @@ type githubInbox struct {
 	problem   string
 	unlinked  bool
 	syncing   bool
+	started   time.Time
 }
 
 func newGitHubInbox(dir string, settings githubOptions) (*githubInbox, error) {
-	g := &githubInbox{path: filepath.Join(dir, "inbox.json"), settings: settings, client: hubGitHubClient}
+	g := &githubInbox{path: filepath.Join(dir, "inbox.json"), settings: settings, client: hubGitHubClient, started: time.Now().UTC().Truncate(time.Second)}
 	raw, err := os.ReadFile(g.path)
 	switch {
 	case err == nil:
@@ -96,7 +99,7 @@ func (g *githubInbox) run(ctx context.Context) {
 	}
 }
 
-func (g *githubInbox) sync(parent context.Context) error {
+func (g *githubInbox) sync(parent context.Context) (err error) {
 	g.mu.Lock()
 	if g.syncing {
 		g.mu.Unlock()
@@ -105,54 +108,87 @@ func (g *githubInbox) sync(parent context.Context) error {
 	g.syncing = true
 	previous := g.snapshot
 	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.syncing = false
+		g.attempted = time.Now().UTC()
+		g.unlinked = errors.Is(err, errGitHubLogin) || errors.Is(err, githubHTTPError(http.StatusUnauthorized))
+		g.problem = ""
+		if err != nil {
+			g.problem = err.Error()
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	client, err := g.connect(ctx)
-	var user githubUser
-	var items []githubItem
-	if err == nil {
-		user, err = githubAccount(ctx, client)
+	if err != nil {
+		return err
 	}
-	if err == nil {
-		if !strings.EqualFold(user.Login, previous.Login) {
-			previous = githubSnapshot{}
-		}
-		items, err = githubReadItems(ctx, client, user.Login, g.settings, previous.Items, time.Now())
+	user, err := githubAccount(ctx, client)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(user.Login, previous.Login) {
+		previous = githubSnapshot{}
 	}
 
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.syncing = false
 	now := time.Now().UTC()
-	g.attempted = now
-	g.problem = ""
-	g.unlinked = errors.Is(err, errGitHubLogin) || errors.Is(err, githubHTTPError(http.StatusUnauthorized))
-	if err == nil {
-		next := githubSnapshot{Login: user.Login, Source: client.source, At: now, Items: items, Done: make(map[string]githubDone)}
-		if strings.EqualFold(user.Login, g.snapshot.Login) {
-			versions := make(map[string]string, len(items))
-			for _, item := range items {
-				versions[item.ID] = item.Version
-			}
-			for id, done := range g.snapshot.Done {
-				version, present := versions[id]
-				if now.Sub(done.At) <= githubRetention && (!present || version == done.Item.Version) {
-					next.Done[id] = done
-				}
-			}
-		}
-		if err = g.save(next); err == nil {
-			g.snapshot = next
-		} else {
-			log.Printf("save GitHub inbox: %v", err)
-			err = errors.New("无法保存 GitHub 收件箱")
-		}
+	items, candidates, err := githubReadItems(ctx, client, user.Login, g.settings, previous.Items, now)
+	state := previous.Router
+	var endpoint *url.URL
+	var routerErr error
+	if g.settings.routerWebhook != "" {
+		endpoint, routerErr = githubRouterEndpoint(g.settings.routerWebhook)
 	}
 	if err != nil {
-		g.problem = err.Error()
+		if endpoint != nil {
+			return errors.Join(err, g.deliverRouterEvents(ctx, endpoint, state.Pending))
+		}
+		return errors.Join(err, routerErr)
 	}
-	return err
+	if g.settings.NewIssues && g.settings.routerWebhook != "" {
+		if state.IssueSince.IsZero() {
+			state.IssueSince = g.started
+		}
+	} else {
+		state.IssueSince = time.Time{}
+	}
+	if endpoint != nil {
+		state, routerErr = githubStageEvents(ctx, client, state, candidates, user.Login, now)
+	}
+	if err := g.saveSync(githubSnapshot{Login: user.Login, Source: client.source, At: time.Now().UTC(), Items: items, Router: state}); err != nil {
+		log.Printf("save GitHub inbox: %v", err)
+		return errors.Join(routerErr, errors.New("无法保存 GitHub 收件箱"))
+	}
+	if endpoint != nil {
+		return errors.Join(routerErr, g.deliverRouterEvents(ctx, endpoint, state.Pending))
+	}
+	return routerErr
+}
+
+func (g *githubInbox) saveSync(next githubSnapshot) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	next.Done = make(map[string]githubDone)
+	if strings.EqualFold(next.Login, g.snapshot.Login) {
+		versions := make(map[string]string, len(next.Items))
+		for _, item := range next.Items {
+			versions[item.ID] = item.Version
+		}
+		for id, done := range g.snapshot.Done {
+			version, present := versions[id]
+			if next.At.Sub(done.At) <= githubRetention && (!present || version == done.Item.Version) {
+				next.Done[id] = done
+			}
+		}
+	}
+	if err := g.save(next); err != nil {
+		return err
+	}
+	g.snapshot = next
+	return nil
 }
 
 func (g *githubInbox) connect(ctx context.Context) (*githubClient, error) {
