@@ -133,7 +133,7 @@ func (a *app) action(ctx context.Context, req actionRequest) (any, *rpcError) {
 		}
 		// Consume before any network work. Uncertain outcomes are never sent again.
 		op.consumed = true
-		op.result, op.failure = s.execute(ctx, req, target)
+		op.result, op.failure = s.execute(ctx, req, target, a.waitForReadback)
 		return op.result, op.failure
 	}
 	if op != nil {
@@ -211,7 +211,7 @@ func (s *session) controlStates(ctx context.Context, target actionTarget) ([]haS
 	return states, nil
 }
 
-func (s *session) execute(ctx context.Context, req actionRequest, target actionTarget) (actionResult, *rpcError) {
+func (s *session) execute(ctx context.Context, req actionRequest, target actionTarget, waitForReadback func(context.Context) bool) (actionResult, *rpcError) {
 	states, rpcErr := s.controlStates(ctx, target)
 	if rpcErr != nil {
 		return actionResult{}, rpcErr
@@ -247,13 +247,20 @@ func (s *session) execute(ctx context.Context, req actionRequest, target actionT
 			}
 			return actionResult{Message: target.label + " · " + displayState(observed[0].Value)}, nil
 		}
-		timer := time.NewTimer(readbackInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if !waitForReadback(ctx) {
 			return actionResult{}, uncertain()
-		case <-timer.C:
 		}
+	}
+}
+
+func waitForReadback(ctx context.Context) bool {
+	timer := time.NewTimer(readbackInterval)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -101,6 +102,7 @@ func TestActionRequiresReadback(t *testing.T) {
 	f := newFixtureHA(t)
 	f.blockWrites = true
 	a := fixtureApp(t, new(fixtureHost), f.url)
+	a.waitForReadback = func(context.Context) bool { return false }
 	authorizeFixture(t, a)
 	waitUntil(t, func() bool { return a.status().State == "ok" })
 	req := actionRequest{View: viewID, Phase: "prepare", Action: "device-0-on", OperationID: "no-change"}

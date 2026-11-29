@@ -49,11 +49,9 @@ func panel(status connection) view {
 func (s *session) render() view {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := panel(s.status)
+	status, ready := s.connectionLocked()
+	out := panel(status)
 	out.UpdatedAt = s.updated
-	if s.status == restReady && !s.readyLocked() {
-		out.Status = disconnected
-	}
 	favorites := section{Title: "常用设备"}
 	ungrouped := section{Title: "设备"}
 	byRoom := make(map[string][]row)
@@ -65,7 +63,7 @@ func (s *session) render() view {
 			if state == "on" {
 				target = "off"
 			}
-			item.Action = &button{ID: deviceAction(i, target), Label: operationLabel(target), Disabled: !s.readyLocked()}
+			item.Action = &button{ID: deviceAction(i, target), Label: operationLabel(target), Disabled: !ready}
 		}
 		if e.Favorite {
 			favorites.Rows = append(favorites.Rows, item)
@@ -83,7 +81,7 @@ func (s *session) render() view {
 	out.add(ungrouped)
 	scenes := section{Title: "快捷场景"}
 	for i, sc := range s.config.scenes {
-		enabled := s.readyLocked()
+		enabled := ready
 		for _, e := range sc.Effects {
 			enabled = enabled && binaryState(s.states[e.Entity].Value)
 		}
@@ -179,13 +177,10 @@ func metricValue(m metric, raw string) string {
 func (s *session) read(purpose string) (readResult, *rpcError) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if purpose == "snapshot" && !s.readyLocked() {
-		if s.status == needsAuth {
+	status, ready := s.connectionLocked()
+	if purpose == "snapshot" && !ready {
+		if status == needsAuth {
 			return readResult{}, failure("not_signed_in", string(needsAuth))
-		}
-		status := s.status
-		if status == restReady {
-			status = disconnected
 		}
 		return readResult{}, failure("not_ready", string(status))
 	}
@@ -204,10 +199,6 @@ func (s *session) read(purpose string) (readResult, *rpcError) {
 		return true
 	}
 	if purpose != "snapshot" {
-		status := s.status
-		if status == restReady && !s.readyLocked() {
-			status = disconnected
-		}
 		appendLine(fmt.Sprintf("连接状态：%s\n\n", status), time.Time{})
 		for _, e := range s.config.entities {
 			if e.Share {

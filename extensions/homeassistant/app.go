@@ -30,6 +30,8 @@ type app struct {
 	generation  uint64
 	operations  map[string]*operation
 	sessions    sync.WaitGroup
+
+	waitForReadback func(context.Context) bool
 }
 
 type secrets struct {
@@ -59,7 +61,8 @@ type connectorStatus struct {
 
 func newApp(ctx context.Context, host hostPeer, logger func(...any)) *app {
 	ctx, cancel := context.WithCancel(ctx)
-	return &app{ctx: ctx, cancel: cancel, host: host, logError: logger, operations: make(map[string]*operation)}
+	return &app{ctx: ctx, cancel: cancel, host: host, logError: logger,
+		operations: make(map[string]*operation), waitForReadback: waitForReadback}
 }
 
 func (a *app) close() {
@@ -219,6 +222,14 @@ func (a *app) inactive() connection {
 	return needsAuth
 }
 
+func (s *session) connectionLocked() (connection, bool) {
+	ready := s.readyLocked()
+	if s.status == restReady && !ready {
+		return disconnected, ready
+	}
+	return s.status, ready
+}
+
 func (a *app) status() connectorStatus {
 	s := a.session.Load()
 	if s == nil {
@@ -230,15 +241,12 @@ func (a *app) status() connectorStatus {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.readyLocked() {
+	state, ready := s.connectionLocked()
+	if ready {
 		return connectorStatus{State: "ok", LastSync: s.updated.UTC().Format(time.RFC3339)}
 	}
-	if s.status == needsAuth {
+	if state == needsAuth {
 		return connectorStatus{State: "not_signed_in", Error: string(needsAuth)}
-	}
-	state := s.status
-	if state == restReady {
-		state = disconnected
 	}
 	return connectorStatus{State: "error", Error: string(state)}
 }
