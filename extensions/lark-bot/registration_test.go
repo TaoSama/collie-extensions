@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -126,5 +128,69 @@ func TestDeniedRegistrationOffersManualLogin(t *testing.T) {
 	step, err := b.login(context.Background(), loginParams{Step: start.Step})
 	if err != nil || step.Kind != "secret" || step.Label != "App ID" || step.Error == "" || b.pairing.registration != nil {
 		t.Fatalf("denied registration did not return to manual login: %+v %v", step, err)
+	}
+}
+
+func TestExpiredRegistrationRetainsAppIDAndClearsSecrets(t *testing.T) {
+	b := fixtureBot(t, t.TempDir(), "", nil, &fixtureHost{}, &fixturePlatform{})
+	defer b.close()
+	for _, appID := range []string{"", "cli_created"} {
+		b.mu.Lock()
+		b.pairing = &pairing{
+			step: "scan", appID: appID, expires: time.Now().Add(-time.Minute),
+			registration: &registration{deviceCode: "fixture", secret: fakeSecret},
+		}
+		b.mu.Unlock()
+		b.expirePairing()
+		step, err := b.login(context.Background(), loginParams{Step: "scan"})
+		wantLabel := "App ID"
+		if appID != "" {
+			wantLabel = "App Secret"
+		}
+		if err != nil || step.Label != wantLabel || !strings.Contains(step.Error, "过期") {
+			t.Fatalf("expired registration failed to offer manual credentials: %+v %v", step, err)
+		}
+		b.mu.RLock()
+		appPreserved := b.pairing.appID == appID && b.pairing.registration == nil
+		b.mu.RUnlock()
+		if !appPreserved {
+			t.Fatal("expired registration lost its App ID or retained sensitive registration state")
+		}
+	}
+}
+
+func TestCreateModeReusesActiveApplication(t *testing.T) {
+	b := fixtureBot(t, t.TempDir(), "", nil, &fixtureHost{}, &fixturePlatform{})
+	defer b.close()
+	proof, ep := pairStart(t, b, "cli_fixture")
+	pairFinish(t, b, proof, ep, "ou_owner", "oc_owner")
+	b.createApp = true
+
+	step, err := b.login(context.Background(), loginParams{})
+	if err != nil || step.Label != "App Secret" || b.pairing.appID != "cli_fixture" {
+		t.Fatalf("did not reuse existing application: %+v %v", step, err)
+	}
+}
+
+func TestRegistrationLogsSafeFailureDiagnostics(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+
+	logRegistrationFailure("begin", registrationResponse{Error: "tenant_forbidden", Secret: fakeSecret}, fmt.Errorf("HTTP %d", http.StatusForbidden))
+	logRegistrationFailure("poll", registrationResponse{Error: "fixture_secret", Secret: "fixture_secret"}, registrationTransportError(&url.Error{
+		Op: "Post", URL: "https://example.test/" + fakeSecret, Err: fmt.Errorf("redirect to %s", fakeSecret),
+	}))
+	result := logs.String()
+	for _, want := range []string{"begin", "tenant_forbidden", "HTTP 403", "poll", "invalid_error_code", "transport error"} {
+		if !strings.Contains(result, want) {
+			t.Fatalf("missing safe diagnostic %q", want)
+		}
+	}
+	for _, secret := range []string{fakeSecret, "fixture_secret"} {
+		if strings.Contains(result, secret) {
+			t.Fatal("diagnostic included secret data")
+		}
 	}
 }

@@ -84,7 +84,7 @@ func TestNDJSONHandshakeAndNestedSecretsRPC(t *testing.T) {
 		raw, f := read()
 		switch f.ID {
 		case "h3":
-			if raw != "{\"id\":\"h3\",\"result\":{\"protocol\":1,\"id\":\"lark-bot\",\"version\":\"0.1.1\"}}\n" {
+			if raw != "{\"id\":\"h3\",\"result\":{\"protocol\":1,\"id\":\"lark-bot\",\"version\":\"0.1.2\"}}\n" {
 				t.Fatalf("unexpected initialize result: %s", raw)
 			}
 		case "p1":

@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -56,31 +60,65 @@ type registration struct {
 	secret     string
 }
 
+// Transport errors can quote an untrusted redirect or response. Keep only
+// structured diagnostics that cannot contain a request or response value.
+func registrationTransportError(err error) error {
+	var dns *net.DNSError
+	var errno syscall.Errno
+	var network net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return context.DeadlineExceeded
+	case errors.As(err, &dns):
+		return errors.New("DNS lookup failed")
+	case errors.As(err, &errno):
+		return errno
+	}
+	var request *url.Error
+	if errors.As(err, &request) {
+		err = request.Err
+	}
+	return fmt.Errorf("transport error (%T)", err)
+}
+
+var registrationErrorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+func logRegistrationFailure(stage string, data registrationResponse, err error) {
+	code := data.Error
+	if code != "" && (!registrationErrorCode.MatchString(code) || code == data.Secret ||
+		code == data.DeviceCode || code == data.UserCode || code == data.AppID) {
+		code = "invalid_error_code"
+	}
+	logFailure(fmt.Sprintf("飞书应用注册 %s 失败 code=%q err=%v", stage, code, err))
+}
+
 func (r appRegistrar) exchange(ctx context.Context, form url.Values) (registrationResponse, error) {
 	var data registrationResponse
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return data, err
+		return data, registrationTransportError(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return data, err
+		return data, registrationTransportError(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRegistrationBody+1))
 	if err != nil {
-		return data, err
+		return data, registrationTransportError(err)
 	}
 	if len(body) > maxRegistrationBody {
 		return data, errors.New("应用注册响应过大")
 	}
 	if err := json.Unmarshal(body, &data); err != nil {
-		return data, err
+		return registrationResponse{}, fmt.Errorf("invalid registration JSON (%T)", err)
 	}
 	// Poll errors such as authorization_pending may come with HTTP 400.
 	if resp.StatusCode >= 500 || (resp.StatusCode != http.StatusOK && data.Error == "") {
-		return registrationResponse{}, errors.New("飞书应用注册请求失败")
+		return data, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return data, nil
 }
@@ -92,7 +130,11 @@ func (b *bot) startRegistration(ctx context.Context, p *pairing) loginStep {
 		"auth_method":       {"client_secret"},
 		"request_user_info": {"open_id tenant_brand"},
 	})
-	if err != nil || data.Error != "" || data.DeviceCode == "" || data.UserCode == "" {
+	if err == nil && data.Error == "" && (data.DeviceCode == "" || data.UserCode == "") {
+		err = errors.New("registration response missing device_code or user_code")
+	}
+	if err != nil || data.Error != "" {
+		logRegistrationFailure("begin", data, err)
 		return p.prompt("无法开始扫码创建，请重试或输入已有应用的 App ID")
 	}
 	interval := data.Interval
@@ -140,33 +182,44 @@ func (b *bot) pollRegistration(ctx context.Context, p *pairing) (loginStep, *rpc
 	defer func() { r.nextPoll = time.Now().Add(time.Duration(r.interval) * time.Second) }()
 	if r.secret == "" {
 		data, err := b.registrar.exchange(ctx, url.Values{"action": {"poll"}, "device_code": {r.deviceCode}})
+		// A malformed response may echo the submitted device code in error.
+		if data.Error == r.deviceCode {
+			data.Error = "invalid_error_code"
+		}
 		if err != nil {
+			logRegistrationFailure("poll", data, err)
 			r.interval = min(r.interval+1, maxPollSeconds)
 			return p.registrationPrompt("暂时无法查询创建结果，稍后自动重试"), nil
 		}
 		switch {
 		case data.UserInfo.Brand != "" && data.UserInfo.Brand != "feishu":
-			return b.registrationFallback(p, "请使用飞书账号创建，或输入已有应用的 App ID"), nil
+			return b.registrationFallback(p, "请使用飞书账号创建"), nil
 		case data.Error == "slow_down":
 			r.interval = min(r.interval+5, maxPollSeconds)
 			return p.registrationPrompt(""), nil
 		case data.Error == "authorization_pending":
 			return p.registrationPrompt(""), nil
 		case data.Error == "expired_token" || data.Error == "invalid_grant":
-			return b.registrationFallback(p, "二维码已过期，请重新登录扫码或输入已有应用的 App ID"), nil
+			return b.registrationFallback(p, "二维码已过期"), nil
 		case data.Error == "access_denied":
-			return b.registrationFallback(p, "已取消创建，可输入已有应用的 App ID"), nil
+			return b.registrationFallback(p, "已取消创建"), nil
 		case data.Error != "":
-			return b.registrationFallback(p, "飞书未能创建应用，请重试或输入已有应用的 App ID"), nil
-		case data.AppID == "" || data.Secret == "":
-			return p.registrationPrompt(""), nil
-		case !appIDPattern.MatchString(data.AppID) || strings.TrimSpace(data.Secret) == "" || len(data.Secret) > 512:
-			return b.registrationFallback(p, "飞书返回的应用凭证无效，请重试或输入已有应用的 App ID"), nil
+			logRegistrationFailure("poll", data, nil)
+			return b.registrationFallback(p, "飞书未能创建应用"), nil
 		}
-		b.mu.Lock()
-		p.appID = data.AppID
+		if appIDPattern.MatchString(data.AppID) {
+			b.mu.Lock()
+			p.appID = data.AppID
+			b.mu.Unlock()
+		}
+		if data.AppID == "" || data.Secret == "" {
+			return p.registrationPrompt(""), nil
+		}
+		if !appIDPattern.MatchString(data.AppID) || strings.TrimSpace(data.Secret) == "" || len(data.Secret) > 512 {
+			logRegistrationFailure("poll", data, errors.New("invalid application credentials"))
+			return b.registrationFallback(p, "飞书返回的应用凭证无效"), nil
+		}
 		r.secret = data.Secret
-		b.mu.Unlock()
 	}
 	step, err := b.validatePairing(ctx, p, r.secret)
 	if err != nil {
@@ -184,8 +237,16 @@ func (b *bot) pollRegistration(ctx context.Context, p *pairing) (loginStep, *rpc
 func (b *bot) registrationFallback(p *pairing, message string) loginStep {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return p.registrationFallbackLocked(message)
+}
+
+func (p *pairing) registrationFallbackLocked(message string) loginStep {
 	p.registration = nil
-	p.appID = ""
 	p.expires = time.Now().Add(pairTTL)
-	return p.prompt(message)
+	if p.appID == "" {
+		p.fallback = message + "。可输入已有应用的 App ID，或关闭后重新扫码。"
+	} else {
+		p.fallback = message + "。请在飞书开放平台查看该应用的 App Secret，填入后继续配对。"
+	}
+	return p.prompt(p.fallback)
 }
