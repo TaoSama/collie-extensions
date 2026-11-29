@@ -143,9 +143,11 @@ func (g *githubInbox) handle(ctx context.Context, req frame) (any, *rpcError) {
 		return map[string]bool{"ok": true}, nil
 	case "connector.webhook.cleanup":
 		if g.hooks != nil {
-			if err := g.hooks.cleanup(ctx); err != nil {
+			result, err := g.hooks.cleanup(ctx)
+			if err != nil {
 				return bad(err)
 			}
+			return result, nil
 		}
 		return struct{}{}, nil
 	case "connector.status":

@@ -129,8 +129,8 @@ func TestGitHubHookReconciliation(t *testing.T) {
 	if err := h.sync(t.Context(), client, "me", settings); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.cleanup(t.Context()); err != nil {
-		t.Fatal(err)
+	if result, err := h.cleanup(t.Context()); err != nil || len(result.Failures) != 0 {
+		t.Fatalf("cleanup: %+v (%v)", result, err)
 	}
 	if err := h.sync(t.Context(), client, "me", settings); err != nil || len(hooks) != 2 || len(h.records) != 0 {
 		t.Fatalf("cleanup must stop sync and preserve other hooks: %v, %v", err, hooks)
@@ -174,5 +174,40 @@ exit 1
 	err := githubHookAPI(t.Context(), "POST", "repos/org/repo/hooks", map[string]string{"secret": "sensitive"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "gh auth refresh -h github.com -s admin:repo_hook") || strings.Contains(err.Error(), "payload") {
 		t.Fatalf("expected a safe authorization diagnostic, got %v", err)
+	}
+}
+
+func TestGitHubCleanupContinuesAfterPermissionsAndNotFound(t *testing.T) {
+	h, err := newGitHubHooks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "https://hub.example/hooks/managed/github/00112233445566778899aabb"
+	for _, repo := range []string{"org/a-missing", "org/b-revoked", "org/c-unaffected"} {
+		if err := h.save(repo, githubHookRecord{URL: endpoint}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var deleted bool
+	h.api = func(_ context.Context, method, path string, _, result any) error {
+		if strings.Contains(path, "a-missing") {
+			return errors.New("HTTP 404")
+		}
+		if strings.Contains(path, "b-revoked") {
+			return errors.New("HTTP 403")
+		}
+		if method == "DELETE" {
+			deleted = true
+			return nil
+		}
+		hook := githubListedHook{ID: 42, Name: "web"}
+		hook.Config.URL = endpoint
+		*result.(*[][]githubListedHook) = [][]githubListedHook{{hook}}
+		return nil
+	}
+	result, err := h.cleanup(t.Context())
+	if err != nil || !deleted || len(result.Failures) != 2 || result.Failures[0].Repo != "org/a-missing" ||
+		result.Failures[1].Repo != "org/b-revoked" || len(h.records) != 2 || !h.stopped {
+		t.Fatalf("cleanup: %+v (%v); deleted third: %t", result, err, deleted)
 	}
 }

@@ -19,7 +19,9 @@
 
 GitHub 会推送启用后的新 Issue，以及请求登录账号本人或其团队评审的 PR。Hub 验证 GitHub 签名后将事件投递到 `github:owner/name#编号`，来源为 `webhook:github`，默认是 `candidate`。标签、后续提交等更新无需逐条进入 Router。
 
-仓库 hook 需要仓库管理权限。缺少 OAuth 权限时，在 hub 运行 `gh auth refresh -h github.com -s admin:repo_hook`。团队评审过滤还需要 GitHub 账号可读团队成员身份（OAuth `read:org`）。取消选项会更新订阅，取消两项或移除仓库会删除扩展管理的 hook。停用或卸载扩展前也会执行清理，权限不足时保留扩展并显示错误，补授权后可重试。
+仓库 hook 需要仓库管理权限。缺少 OAuth 权限时，在 hub 运行 `gh auth refresh -h github.com -s admin:repo_hook`。团队评审过滤还需要 GitHub 账号可读团队成员身份（OAuth `read:org`），团队不可读时可能漏收团队评审。取消选项会更新订阅，取消两项或移除仓库会尝试删除扩展管理的 hook。停用或卸载会使旧签名失效，并在「接入」列出未确认清理的仓库及手动删除命令。
+
+更换 Hub 的登录令牌会轮换托管 hook 的地址及签名，扩展会在下一轮同步更新仓库配置。GitHub 不会自动重投切换期间失败的事件。公开仓库启用新 Issue 投递后，任何有权限开 Issue 的人都可以触发 `candidate`。
 
 从 0.1.1 升级会清除旧版轮询缓存和待投递事件，收件箱通知、已处理标记及 `{review,new_issues,repos}` 设置继续使用。托管路径以 GitHub 的新投递为准，旧 Webhook 密钥字段不再使用。
 

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -119,18 +120,23 @@ func (h *githubHooks) sync(ctx context.Context, client *githubClient, login stri
 			warning = errors.New("请填写要启用 GitHub webhook 的仓库（owner/name）")
 		}
 	}
-	problem := h.removeUnused(ctx, desired)
+	var problem error
+	for _, failed := range h.removeUnused(ctx, desired) {
+		problem = errors.Join(problem, fmt.Errorf("删除 %s 的 webhook：%s", failed.Repo, failed.Reason))
+	}
 	if len(desired) == 0 {
 		return errors.Join(warning, problem)
 	}
 	if h.endpoint == nil {
 		return errors.Join(warning, problem, errors.New("请升级 Collie Hub 以启用 GitHub 仓库 webhook"))
 	}
-	identity := githubIdentity{Login: login}
+	inventory := slices.AppendSeq(slices.Collect(maps.Keys(desired)), maps.Keys(h.records))
+	slices.Sort(inventory)
+	identity := githubIdentity{Login: login, Repos: slices.Compact(inventory)}
 	if settings.Review {
 		teams, err := githubList[struct{ ID int64 }](ctx, client, "/user/teams?per_page=100")
 		if err != nil {
-			warning = errors.Join(warning, fmt.Errorf("读取本人所在团队失败，请检查 gh 的 read:org 授权：%w", err))
+			warning = errors.Join(warning, fmt.Errorf("部分团队评审可能漏收，请检查 gh 的 read:org 授权：%w", err))
 		}
 		for _, team := range teams {
 			identity.TeamIDs = append(identity.TeamIDs, team.ID)
@@ -148,30 +154,27 @@ func (h *githubHooks) sync(ctx context.Context, client *githubClient, login stri
 	return errors.Join(warning, problem)
 }
 
-func (h *githubHooks) cleanup(ctx context.Context) error {
+func (h *githubHooks) cleanup(ctx context.Context) (githubCleanupResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	if err := h.lock(ctx); err != nil {
-		return err
+		return githubCleanupResult{}, err
 	}
 	defer func() { <-h.gate }()
-	if err := h.removeUnused(ctx, nil); err != nil {
-		return err
-	}
 	h.stopped = true
-	return nil
+	return githubCleanupResult{Failures: h.removeUnused(ctx, nil)}, nil
 }
 
-func (h *githubHooks) removeUnused(ctx context.Context, desired map[string]bool) error {
-	var problem error
-	for repo := range h.records {
+func (h *githubHooks) removeUnused(ctx context.Context, desired map[string]bool) []githubCleanupFailure {
+	var failures []githubCleanupFailure
+	for _, repo := range slices.Sorted(maps.Keys(h.records)) {
 		if !desired[repo] {
 			if err := h.reconcileRepo(ctx, repo, githubHookEndpoint{}, nil); err != nil {
-				problem = errors.Join(problem, fmt.Errorf("删除 %s 的 webhook：%w", repo, err))
+				failures = append(failures, githubCleanupFailure{Repo: repo, Reason: err.Error()})
 			}
 		}
 	}
-	return problem
+	return failures
 }
 
 func (h *githubHooks) reconcileRepo(ctx context.Context, repo string, endpoint githubHookEndpoint, events []string) error {
@@ -281,7 +284,7 @@ func githubHookAPI(ctx context.Context, method, path string, body, result any) e
 		// gh diagnostics can include the request URL or body. Return only a fixed message.
 		for _, status := range []string{"HTTP 401", "HTTP 403", "HTTP 404"} {
 			if strings.Contains(stderr.String(), status) {
-				return errors.New("GitHub 拒绝管理仓库 webhook，请确认有仓库管理权限，并运行 gh auth refresh -h github.com -s admin:repo_hook")
+				return fmt.Errorf("GitHub 管理仓库 webhook 返回 %s，请确认仓库存在且账号有管理权限，并运行 gh auth refresh -h github.com -s admin:repo_hook", status)
 			}
 		}
 		return errors.New("gh api 管理 GitHub webhook 失败")

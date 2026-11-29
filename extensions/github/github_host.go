@@ -10,13 +10,23 @@ import (
 )
 
 type githubIdentity struct {
-	Login   string  `json:"login"`
-	TeamIDs []int64 `json:"team_ids,omitempty"`
+	Login   string   `json:"login"`
+	TeamIDs []int64  `json:"team_ids,omitempty"`
+	Repos   []string `json:"repos,omitempty"`
 }
 
 type githubHookEndpoint struct {
 	URL    string
 	Secret string
+}
+
+type githubCleanupResult struct {
+	Failures []githubCleanupFailure `json:"failures,omitempty"`
+}
+
+type githubCleanupFailure struct {
+	Repo   string `json:"repo"`
+	Reason string `json:"reason"`
 }
 
 type githubHost struct {
@@ -58,7 +68,7 @@ func (h *githubHost) endpoint(ctx context.Context, identity githubIdentity) (git
 	case response := <-reply:
 		if response.Error != nil {
 			if response.Error.Code == "not_ready" {
-				return endpoint, errors.New("请用 --url 为 Collie Hub 配置公网 HTTPS 地址")
+				return endpoint, errors.New("请用 --url 为 Collie Hub 配置不带子路径的公网 HTTPS 地址")
 			}
 			return endpoint, errors.New("Collie 暂时无法提供 GitHub webhook 地址")
 		}
