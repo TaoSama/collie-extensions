@@ -192,7 +192,7 @@ func githubUnavailable(err error) bool {
 }
 
 // Only global credential, rate-limit and cancellation failures abort a sync.
-func githubItemError(ctx context.Context, id string, err error) error {
+func githubItemError(ctx context.Context, id string, err error, items, previous map[string]githubItem) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -200,9 +200,17 @@ func githubItemError(ctx context.Context, id string, err error) error {
 	if errors.As(err, &limited) || errors.Is(err, githubHTTPError(http.StatusUnauthorized)) {
 		return err
 	}
-	if !githubUnavailable(err) {
-		log.Printf("GitHub inbox: skip %s: %v", id, err)
+	if githubUnavailable(err) {
+		return nil
 	}
+	if prior, ok := previous[id]; ok {
+		if _, present := items[id]; !present {
+			items[id] = prior
+			log.Printf("GitHub inbox: keep previous %s: %v", id, err)
+			return nil
+		}
+	}
+	log.Printf("GitHub inbox: skip %s: %v", id, err)
 	return nil
 }
 
@@ -270,7 +278,7 @@ func githubReadItems(ctx context.Context, g *githubClient, login string, opts gi
 		} else {
 			subject, err := githubSubjectAt(ctx, g, it)
 			if err != nil {
-				if err := githubItemError(ctx, it.ID, err); err != nil {
+				if err := githubItemError(ctx, it.ID, err, items, old); err != nil {
 					return nil, err
 				}
 				continue
@@ -279,7 +287,7 @@ func githubReadItems(ctx context.Context, g *githubClient, login string, opts gi
 		}
 		items[it.ID] = it
 	}
-	if err := githubOwnFailures(ctx, g, login, opts, items); err != nil {
+	if err := githubOwnFailures(ctx, g, login, opts, items, old); err != nil {
 		return nil, err
 	}
 	result := make([]githubItem, 0, len(items))
@@ -295,7 +303,7 @@ func githubReadItems(ctx context.Context, g *githubClient, login string, opts gi
 	return result, nil
 }
 
-func githubOwnFailures(ctx context.Context, g *githubClient, login string, opts githubOptions, items map[string]githubItem) error {
+func githubOwnFailures(ctx context.Context, g *githubClient, login string, opts githubOptions, items, old map[string]githubItem) error {
 	q := url.Values{"q": {"is:pr is:open author:" + login}, "per_page": {"100"}}
 	return githubPages(ctx, g, githubQuery("/search/issues", q), func(page string) (http.Header, error) {
 		var found struct {
@@ -317,7 +325,7 @@ func githubOwnFailures(ctx context.Context, g *githubClient, login string, opts 
 			it := githubItem{ID: id, Repo: repo, Number: p.Number, Type: "PullRequest"}
 			pr, err := githubSubjectAt(ctx, g, it)
 			if err != nil {
-				if err := githubItemError(ctx, it.ID, err); err != nil {
+				if err := githubItemError(ctx, it.ID, err, items, old); err != nil {
 					return nil, err
 				}
 				continue
@@ -327,7 +335,7 @@ func githubOwnFailures(ctx context.Context, g *githubClient, login string, opts 
 			}
 			checks, err := githubChecks(ctx, g, repo, pr.Head.SHA)
 			if err != nil {
-				if err := githubItemError(ctx, it.ID, err); err != nil {
+				if err := githubItemError(ctx, it.ID, err, items, old); err != nil {
 					return nil, err
 				}
 				continue

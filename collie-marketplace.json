@@ -8,8 +8,8 @@
       "description": "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态，发表评论或发给 Collie。",
       "package": {
         "url": "release:github-v0.1.0/github-0.1.0.tar.gz",
-        "sha256": "5211caa5756720c67bc39eb7fbf7f0ced75732f05e139d0f2017d66475a0a767",
-        "size": 5186889
+        "sha256": "90eeba11e1cce8cabf9d001a2a53acca578fa32bd76ae50e869b19324a571d12",
+        "size": 5188389
       }
     },
     {

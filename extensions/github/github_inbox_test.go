@@ -16,7 +16,7 @@ import (
 
 func TestGitHubInboxSyncAndLocalDone(t *testing.T) {
 	ctx := t.Context()
-	var broken, subjectFailures, revised, commentUncertain atomic.Bool
+	var broken, subjectFailures, subjectGone, revised, commentUncertain atomic.Bool
 	var limitedUntil atomic.Int64
 	var reads atomic.Int32
 	var comments atomic.Int32
@@ -42,7 +42,14 @@ func TestGitHubInboxSyncAndLocalDone(t *testing.T) {
 				{"reason":"assign","subject":{"title":"Outside repo","type":"Issue","url":"https://api.github.com/repos/skip/repo/issues/9"},"repository":{"full_name":"skip/repo"}},
 				{"reason":"ci_activity","subject":{"title":"Workflow","type":"CheckSuite","url":"https://api.github.com/repos/o/repo/actions/runs/9"},"repository":{"full_name":"o/repo"}},
 				{"reason":"team_mention","subject":{"title":"Team","type":"Issue","url":"https://api.github.com/repos/o/repo/issues/4"},"repository":{"full_name":"o/repo"}}]`
+			if subjectFailures.Load() {
+				payload = strings.Replace(payload, `"title":"Team"`, `"title":"Team updated"`, 1)
+			}
 		case "/repos/o/repo/pulls/1":
+			if subjectGone.Load() {
+				w.WriteHeader(http.StatusGone)
+				return
+			}
 			if reset := limitedUntil.Load(); reset > 0 {
 				w.Header().Set("X-RateLimit-Remaining", "0")
 				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset, 10))
@@ -208,9 +215,23 @@ func TestGitHubInboxSyncAndLocalDone(t *testing.T) {
 	if err := inbox.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if v := inbox.view(); len(v.Items) != 1 || v.Items[0].Kind != "team" {
-		t.Fatalf("one failed item blocked the other items: %+v", v)
+	v := inbox.view()
+	if len(v.Items) != 3 || v.Count != 2 ||
+		!slices.ContainsFunc(v.Items, func(it githubItemView) bool {
+			return it.ID == current.ID && it.Version == current.Version && it.Why == current.Why
+		}) ||
+		!slices.ContainsFunc(v.Items, func(it githubItemView) bool { return it.ID == ci.ID && it.Version == ci.Version && it.Why == ci.Why }) ||
+		!slices.ContainsFunc(v.Items, func(it githubItemView) bool { return it.Title == "Team updated" }) {
+		t.Fatalf("partial sync did not retain failed items and update healthy items: %+v", v)
 	}
+	subjectGone.Store(true)
+	if err := inbox.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v := inbox.view(); len(v.Items) != 2 || slices.ContainsFunc(v.Items, func(it githubItemView) bool { return it.ID == review.ID }) {
+		t.Fatalf("removed item was retained: %+v", v)
+	}
+	subjectGone.Store(false)
 	subjectFailures.Store(false)
 	if err := inbox.sync(ctx); err != nil {
 		t.Fatal(err)
