@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "github",
   "name": "GitHub",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态，发表评论或发给 Collie。",
   "icon": "icon.svg",
   "engines": {"collie_protocol": 1},
@@ -26,7 +26,7 @@
       "mention": {"type": "boolean", "title": "评论里 @你", "default": true},
       "team": {"type": "boolean", "title": "@了你所在的团队", "default": false},
       "new_issues": {"type": "boolean", "title": "这些仓库的新 Issue", "description": "轮询仓库范围中逐个填写的 owner/name，包括自己创建的 Issue。", "default": false},
-      "router_webhook": {"type": "string", "title": "Router GitHub Webhook", "description": "填写 Collie 生成的完整 GitHub Webhook URL，开启评审请求和新建 Issue 的自动投递。", "x-secret": true}
+      "router_webhook": {"type": "string", "title": "Router GitHub Webhook", "description": "扩展会向配置的 Collie 主机发送事件。填写带 key 的 GitHub Webhook URL，远程地址使用 HTTPS。", "x-secret": true}
     }
   },
   "permissions": {"network": ["api.github.com"]},

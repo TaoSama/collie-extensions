@@ -19,7 +19,7 @@ import (
 const (
 	protocol    = 1
 	extensionID = "github"
-	version     = "0.1.0"
+	version     = "0.1.1"
 	maxFrame    = 4 << 20
 )
 

@@ -23,10 +23,17 @@ type githubRouterEvent struct {
 	Text   string `json:"text"`
 }
 
+type githubWebhookStatus int
+
+func (status githubWebhookStatus) Error() string {
+	return fmt.Sprintf("Router Webhook 返回 %d", status)
+}
+
 type githubRouterState struct {
-	IssueSince time.Time            `json:"issue_since"`
-	Seen       map[string]time.Time `json:"seen,omitempty"`
-	Pending    []githubRouterEvent  `json:"pending,omitempty"`
+	IssueSince     time.Time            `json:"issue_since"`
+	Seen           map[string]time.Time `json:"seen,omitempty"`
+	Pending        []githubRouterEvent  `json:"pending,omitempty"`
+	ReviewVersions map[string]string    `json:"review_versions,omitempty"`
 }
 
 func githubStageEvents(ctx context.Context, client *githubClient, state githubRouterState, candidates []githubItem, login string, now time.Time) (githubRouterState, error) {
@@ -39,6 +46,8 @@ func githubStageEvents(ctx context.Context, client *githubClient, state githubRo
 	}
 	state.Seen = seen
 	state.Pending = append([]githubRouterEvent(nil), state.Pending...)
+	previousReviews := state.ReviewVersions
+	state.ReviewVersions = make(map[string]string)
 	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].At.Before(candidates[j].At) })
 	var problem error
 	for _, it := range candidates {
@@ -47,8 +56,13 @@ func githubStageEvents(ctx context.Context, client *githubClient, state githubRo
 		}
 		id := "github-extension:" + strings.ToLower(it.ID) + ":" + it.Kind
 		label := "新建 Issue"
+		from := it.Actor
 		at := it.At
 		if it.Kind == "review" {
+			if previousReviews[it.ID] == it.Version {
+				state.ReviewVersions[it.ID] = it.Version
+				continue
+			}
 			request, err := githubLatestReviewRequest(ctx, client, it, login)
 			if err != nil {
 				problem = errors.Join(problem, fmt.Errorf("读取 %s 的评审请求：%w", it.ref(), err))
@@ -57,8 +71,12 @@ func githubStageEvents(ctx context.Context, client *githubClient, state githubRo
 			if request.ID == 0 || request.Created.Before(cutoff) {
 				continue
 			}
+			state.ReviewVersions[it.ID] = it.Version
 			id += ":" + strconv.FormatInt(request.ID, 10)
 			label, at = "请求评审 PR", request.Created
+			if request.Actor.Login != "" {
+				from = request.Actor.Login
+			}
 		} else if at.Before(state.IssueSince) {
 			continue
 		}
@@ -67,7 +85,7 @@ func githubStageEvents(ctx context.Context, client *githubClient, state githubRo
 		}
 		seen[id] = at
 		state.Pending = append(state.Pending, githubRouterEvent{
-			ID: id, Thread: "github:" + it.ref(), From: it.Actor,
+			ID: id, Thread: "github:" + it.ref(), From: from,
 			Text: fmt.Sprintf("GitHub %s %s\n标题：%q\n作者：@%s\n链接：%s", label, it.ref(), it.Title, it.Actor, it.URL),
 		})
 	}
@@ -114,12 +132,16 @@ func githubDeliverEvent(ctx context.Context, client *http.Client, endpoint *url.
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		// The HTTP client's error includes the secret URL.
+		// The outer URL error contains the hook key.
+		var requestError *url.Error
+		if errors.As(err, &requestError) {
+			return fmt.Errorf("连接 Router Webhook：%w", requestError.Err)
+		}
 		return errors.New("连接 Router Webhook 失败")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusAccepted {
-		return fmt.Errorf("Router Webhook 返回 %d", resp.StatusCode)
+		return githubWebhookStatus(resp.StatusCode)
 	}
 	var ack struct {
 		OK        bool
@@ -142,21 +164,28 @@ func (g *githubInbox) deliverRouterEvents(ctx context.Context, endpoint *url.URL
 			return http.ErrUseLastResponse
 		},
 	}
-	delivered := 0
+	processed := 0
 	var deliveryErr error
 	for _, event := range pending {
-		if deliveryErr = githubDeliverEvent(ctx, client, endpoint, event); deliveryErr != nil {
+		err := githubDeliverEvent(ctx, client, endpoint, event)
+		if err != nil {
+			deliveryErr = errors.Join(deliveryErr, fmt.Errorf("%s：%w", event.ID, err))
+		}
+		// The receiver rejected this payload. Endpoint and authorization
+		// failures still leave it queued while the configuration is repaired.
+		if err != nil && !errors.Is(err, githubWebhookStatus(http.StatusBadRequest)) &&
+			!errors.Is(err, githubWebhookStatus(http.StatusUnprocessableEntity)) {
 			break
 		}
-		delivered++
+		processed++
 	}
-	if delivered == 0 {
+	if processed == 0 {
 		return deliveryErr
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	next := g.snapshot
-	next.Router.Pending = pending[delivered:]
+	next.Router.Pending = pending[processed:]
 	if err := g.save(next); err != nil {
 		return errors.Join(deliveryErr, fmt.Errorf("保存 Router 投递结果：%w", err))
 	}

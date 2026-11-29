@@ -200,12 +200,16 @@ func githubUnavailable(err error) bool {
 }
 
 // Only global credential, rate-limit and cancellation failures abort a sync.
+func githubSyncInterrupted(ctx context.Context, err error) bool {
+	var limited *githubRateLimitError
+	return ctx.Err() != nil || errors.As(err, &limited) || errors.Is(err, githubHTTPError(http.StatusUnauthorized))
+}
+
 func githubItemError(ctx context.Context, id string, err error, items, previous map[string]githubItem) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	var limited *githubRateLimitError
-	if errors.As(err, &limited) || errors.Is(err, githubHTTPError(http.StatusUnauthorized)) {
+	if githubSyncInterrupted(ctx, err) {
 		return err
 	}
 	if githubUnavailable(err) {
@@ -268,18 +272,24 @@ func githubIncludesUser(users []githubUser, login string) bool {
 	return false
 }
 
-func githubReadItems(ctx context.Context, g *githubClient, login string, opts githubOptions, previous []githubItem, now time.Time) ([]githubItem, []githubItem, error) {
+type githubReadResult struct {
+	items      []githubItem
+	candidates []githubItem
+	warning    error
+}
+
+func githubReadItems(ctx context.Context, g *githubClient, login string, opts githubOptions, previous []githubItem, now time.Time) (githubReadResult, error) {
 	q := url.Values{"all": {"true"}, "since": {now.Add(-githubRetention).Format(time.RFC3339)}, "per_page": {"100"}}
 	notifications, err := githubList[githubNotification](ctx, g, githubQuery("/notifications", q))
 	if err != nil {
-		return nil, nil, err
+		return githubReadResult{}, err
 	}
 	old := make(map[string]githubItem, len(previous))
 	for _, it := range previous {
 		old[it.ID] = it
 	}
 	items := make(map[string]githubItem)
-	var eventItems []githubItem
+	var result githubReadResult
 	for _, n := range notifications {
 		it, ok := notificationItem(n, opts)
 		if !ok {
@@ -292,7 +302,7 @@ func githubReadItems(ctx context.Context, g *githubClient, login string, opts gi
 			subject, err := githubSubjectAt(ctx, g, it)
 			if err != nil {
 				if err := githubItemError(ctx, it.ID, err, items, old); err != nil {
-					return nil, nil, err
+					return result, err
 				}
 				continue
 			}
@@ -300,31 +310,33 @@ func githubReadItems(ctx context.Context, g *githubClient, login string, opts gi
 		}
 		items[it.ID] = it
 		if it.directReview && opts.Review {
-			eventItems = append(eventItems, it)
+			result.candidates = append(result.candidates, it)
 		}
 	}
 	if err := githubOwnFailures(ctx, g, login, opts, items, old); err != nil {
-		return nil, nil, err
+		return result, err
 	}
 	if opts.NewIssues {
-		opened, err := githubNewIssues(ctx, g, opts, now.Add(-githubRetention))
+		opened, cached, warning, err := githubNewIssues(ctx, g, opts, previous, now.Add(-githubRetention))
+		result.warning = warning
 		if err != nil {
-			return nil, nil, err
+			return result, err
 		}
 		githubMergeNewIssues(items, opened)
-		eventItems = append(eventItems, opened...)
+		githubMergeNewIssues(items, cached)
+		result.candidates = append(result.candidates, opened...)
 	}
-	result := make([]githubItem, 0, len(items))
+	result.items = make([]githubItem, 0, len(items))
 	for _, it := range items {
-		result = append(result, it)
+		result.items = append(result.items, it)
 	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].At.Equal(result[j].At) {
-			return result[i].ID < result[j].ID
+	sort.Slice(result.items, func(i, j int) bool {
+		if result.items[i].At.Equal(result.items[j].At) {
+			return result.items[i].ID < result.items[j].ID
 		}
-		return result[i].At.After(result[j].At)
+		return result.items[i].At.After(result.items[j].At)
 	})
-	return result, eventItems, nil
+	return result, nil
 }
 
 func githubOwnFailures(ctx context.Context, g *githubClient, login string, opts githubOptions, items, old map[string]githubItem) error {

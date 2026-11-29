@@ -6,12 +6,42 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestGitHubRouterSkipsRejectedPayload(t *testing.T) {
+	var attempts atomic.Int32
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprint(w, `{"ok":true,"trigger":"t1"}`)
+	}))
+	defer webhook.Close()
+	endpoint, err := url.Parse(webhook.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbox, err := newGitHubInbox(t.TempDir(), githubOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbox.snapshot.Router.Pending = []githubRouterEvent{{ID: "bad"}, {ID: "good"}}
+	err = inbox.deliverRouterEvents(context.Background(), endpoint, inbox.snapshot.Router.Pending)
+	if err == nil || !strings.Contains(err.Error(), "bad：Router Webhook 返回 422") {
+		t.Fatalf("missing rejection diagnostic: %v", err)
+	}
+	if attempts.Load() != 2 || len(inbox.snapshot.Router.Pending) != 0 {
+		t.Fatalf("rejected event blocked the queue: %d attempts, pending %v", attempts.Load(), inbox.snapshot.Router.Pending)
+	}
+}
 
 func TestGitHubRouterSync(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
@@ -20,6 +50,9 @@ func TestGitHubRouterSync(t *testing.T) {
 	var notificationRevision atomic.Int64
 	var issueRequests atomic.Int32
 	var secondRepoRequests atomic.Int32
+	var timelineRequests atomic.Int32
+	var badRepoStatus atomic.Int32
+	badRepoStatus.Store(http.StatusNotFound)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -38,8 +71,9 @@ func TestGitHubRouterSync(t *testing.T) {
 		case "/repos/Owner/Repo/issues/3":
 			fmt.Fprint(w, `{"user":{"login":"owner"}}`)
 		case "/repos/Owner/Repo/issues/2/timeline":
+			timelineRequests.Add(1)
 			fmt.Fprintf(w, `[
-				{"id":%d,"event":"review_requested","requested_reviewer":{"login":"owner"},"created_at":%q},
+				{"id":%d,"event":"review_requested","actor":{"login":"requester"},"requested_reviewer":{"login":"owner"},"created_at":%q},
 				{"id":99,"event":"review_requested","requested_reviewer":{"login":"someone-else"},"created_at":%q}
 			]`, reviewID.Load(), now.Format(time.RFC3339), now.Format(time.RFC3339))
 		case "/search/issues":
@@ -47,6 +81,9 @@ func TestGitHubRouterSync(t *testing.T) {
 		case "/repos/Owner/Second/issues":
 			secondRepoRequests.Add(1)
 			fmt.Fprint(w, `[]`)
+		case "/repos/Owner/Bad/issues":
+			w.WriteHeader(int(badRepoStatus.Load()))
+			fmt.Fprint(w, `{"message":"repository unavailable"}`)
 		case "/repos/owner/repo/issues":
 			issueRequests.Add(1)
 			if r.URL.Query().Get("state") != "all" || r.URL.Query().Get("sort") != "created" {
@@ -92,7 +129,7 @@ func TestGitHubRouterSync(t *testing.T) {
 
 	dir := t.TempDir()
 	opts := githubSettings(map[string]any{
-		"repos": "owner/repo, Owner/Repo, Owner/Second, owner/*", "new_issues": true,
+		"repos": "Owner/Bad, owner/repo, Owner/Repo, Owner/Second, owner/*", "new_issues": true,
 		"router_webhook": webhook.URL + "/hooks/github?key=test-hook-key",
 	})
 	open := func() *githubInbox {
@@ -115,7 +152,7 @@ func TestGitHubRouterSync(t *testing.T) {
 		t.Fatalf("expected one failed delivery, got %d", len(attempts))
 	}
 	failed := <-attempts
-	if got := g.view(); len(got.Items) != 5 || got.Count != 4 {
+	if got := g.view(); len(got.Items) != 5 || got.Count != 4 || !strings.Contains(got.Error, "Owner/Bad") {
 		t.Fatalf("inbox must retain one row per issue and filter out PR #4: %+v", got)
 	}
 	data, err := os.ReadFile(g.path)
@@ -128,9 +165,15 @@ func TestGitHubRouterSync(t *testing.T) {
 	}
 
 	outage.Store(false)
+	badRepoStatus.Store(http.StatusForbidden)
 	g = open()
 	if err := g.sync(ctx); err != nil {
 		t.Fatal(err)
+	}
+	result, rpcErr := g.handle(ctx, frame{Method: "connector.status"})
+	status := result.(map[string]any)
+	if rpcErr != nil || !strings.Contains(status["error"].(string), "Owner/Bad 的新 Issue：GitHub 返回 403") || timelineRequests.Load() != 1 {
+		t.Fatalf("expected repository warning and no repeat timeline read: %v %v, %d", status, rpcErr, timelineRequests.Load())
 	}
 	if issueRequests.Load() != 4 || secondRepoRequests.Load() != 2 || len(attempts) != 3 {
 		t.Fatalf("expected two pages on first repo, one page on second and three event deliveries, got %d/%d requests and %d events", issueRequests.Load(), secondRepoRequests.Load(), len(attempts))
@@ -150,7 +193,11 @@ func TestGitHubRouterSync(t *testing.T) {
 		"github-extension:owner/repo/issues/5:new_issue": {"Already closed", "@someone", "https://github.com/owner/repo/issues/5", "owner/repo#5"},
 	} {
 		event := events[id]
-		if !strings.EqualFold(event.Thread, "github:"+fields[3]) || event.From != strings.TrimPrefix(fields[1], "@") {
+		from := strings.TrimPrefix(fields[1], "@")
+		if strings.Contains(id, ":review:") {
+			from = "requester"
+		}
+		if !strings.EqualFold(event.Thread, "github:"+fields[3]) || event.From != from {
 			t.Errorf("routing for %s: %+v", id, event)
 		}
 		for _, field := range fields {
@@ -165,6 +212,8 @@ func TestGitHubRouterSync(t *testing.T) {
 		t.Fatalf("same review request or issue replayed: %v, %d events", err, len(attempts))
 	}
 	reviewID.Store(41)
+	notificationRevision.Add(1)
+	badRepoStatus.Store(http.StatusGone)
 	if err := g.sync(ctx); err != nil || len(attempts) != 1 {
 		t.Fatalf("second request missing: %v, %d events", err, len(attempts))
 	}
