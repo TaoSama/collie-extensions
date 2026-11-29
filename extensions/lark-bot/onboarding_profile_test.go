@@ -147,3 +147,21 @@ func TestBotProfileUploadsAvatarAndPatchesTheBoundApp(t *testing.T) {
 		t.Fatal("rejected changes reached Feishu")
 	}
 }
+
+func TestRegistrationRejectsInvalidPresetsBeforeCallingFeishu(t *testing.T) {
+	for _, tc := range []struct {
+		name, avatar, message string
+	}{
+		{strings.Repeat("长", 65), "", "机器人名称"},
+		{"", "http://example.test/icon.png", "HTTPS 头像链接"},
+	} {
+		b := newBot(&fixtureHost{}, &fixturePlatform{})
+		b.createApp, b.signupName, b.signupAvatar = true, tc.name, tc.avatar
+		b.registrar = appRegistrar{}
+		_, err := b.login(context.Background(), loginParams{})
+		b.close()
+		if err == nil || err.Code != "invalid_params" || !strings.Contains(err.Message, tc.message) {
+			t.Fatalf("incorrect validation result: %v", err)
+		}
+	}
+}

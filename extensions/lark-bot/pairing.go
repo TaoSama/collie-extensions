@@ -148,6 +148,16 @@ func (b *bot) login(ctx context.Context, req loginParams) (loginStep, *rpcError)
 	b.mu.Lock()
 	p := b.pairing
 	if req.Step == "" {
+		if b.createApp && b.appID == "" && b.active == nil {
+			if !validBotName(b.signupName) {
+				b.mu.Unlock()
+				return loginStep{}, failure("invalid_params", "请在设置中将创建时的机器人名称改为 64 字以内，且不含控制字符")
+			}
+			if b.signupAvatar != "" && !validAvatarURL(b.signupAvatar) {
+				b.mu.Unlock()
+				return loginStep{}, failure("invalid_params", "请在设置中填写有效的 HTTPS 头像链接，最多 512 字节")
+			}
+		}
 		b.clearPairingLocked()
 		step, err := randomHex(16)
 		if err != nil {

@@ -155,9 +155,20 @@ func (sdk *sdkBot) tenantToken(ctx context.Context) (string, error) {
 		Token  string `json:"tenant_access_token"`
 		Expire int    `json:"expire"`
 	}
-	if err != nil || resp.StatusCode != http.StatusOK || json.Unmarshal(resp.RawBody, &body) != nil ||
-		body.Code == nil || *body.Code != 0 || body.Token == "" || body.Expire <= 0 {
-		return "", errCredential
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", errCredential, registrationTransportError(err))
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%w: HTTP %d", errCredential, resp.StatusCode)
+	}
+	if err := json.Unmarshal(resp.RawBody, &body); err != nil {
+		return "", fmt.Errorf("%w: invalid token response (%T)", errCredential, err)
+	}
+	if body.Code == nil {
+		return "", fmt.Errorf("%w: missing platform code", errCredential)
+	}
+	if *body.Code != 0 || body.Token == "" || body.Expire <= 0 {
+		return "", fmt.Errorf("%w: platform code %d", errCredential, *body.Code)
 	}
 	sdk.token = body.Token
 	sdk.tokenExpiry = time.Now().Add(time.Duration(max(0, body.Expire-60)) * time.Second)

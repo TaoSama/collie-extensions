@@ -68,6 +68,7 @@ func (b *bot) updateBotProfile(ctx context.Context, req botProfileUpdate) *rpcEr
 func (sdk *sdkBot) updateProfile(ctx context.Context, req botProfileUpdate) *rpcError {
 	token, err := sdk.tenantToken(ctx)
 	if err != nil {
+		logFailure(fmt.Sprintf("获取飞书应用访问凭证失败 err=%v", err))
 		return failure("platform_error", "无法获取飞书应用访问凭证")
 	}
 	auth := larkcore.WithTenantAccessToken(token)
@@ -82,24 +83,48 @@ func (sdk *sdkBot) updateProfile(ctx context.Context, req botProfileUpdate) *rpc
 			larkapp.NewCreateAppAvatarUploadReqBuilder().Body(&larkapp.CreateAppAvatarUploadReqBody{
 				Avatar: bytes.NewReader(req.Avatar),
 			}).Build(), auth)
-		if err != nil || upload == nil {
+		if err != nil {
+			logProfileTransportFailure("上传头像", err)
+			return profileFailure("上传应用头像失败", 0)
+		}
+		if upload == nil {
+			logFailure("飞书上传头像未返回响应")
 			return profileFailure("上传应用头像失败", 0)
 		}
 		code, ok := appProfileResult(upload.ApiResp)
 		if !ok || upload.Data == nil || upload.Data.Url == nil || !validAvatarURL(*upload.Data.Url) {
+			logProfileResponseFailure("上传头像", upload.ApiResp, code)
 			return profileFailure("上传应用头像失败", code)
 		}
 		body.AvatarUrl = upload.Data.Url
 	}
 	patched, err := application.ApplicationBase.Patch(ctx,
 		larkapp.NewPatchApplicationBaseReqBuilder().AppId(sdk.config.AppId).Body(body).Build(), auth)
-	if err != nil || patched == nil {
+	if err != nil {
+		logProfileTransportFailure("更新资料", err)
+		return profileFailure("更新应用资料失败", 0)
+	}
+	if patched == nil {
+		logFailure("飞书更新资料未返回响应")
 		return profileFailure("更新应用资料失败", 0)
 	}
 	if code, ok := appProfileResult(patched.ApiResp); !ok {
+		logProfileResponseFailure("更新资料", patched.ApiResp, code)
 		return profileFailure("更新应用资料失败", code)
 	}
 	return nil
+}
+
+func logProfileTransportFailure(stage string, err error) {
+	logFailure(fmt.Sprintf("飞书%s失败 err=%v", stage, registrationTransportError(err)))
+}
+
+func logProfileResponseFailure(stage string, response *larkcore.ApiResp, code int) {
+	httpStatus := 0
+	if response != nil {
+		httpStatus = response.StatusCode
+	}
+	logFailure(fmt.Sprintf("飞书%s响应无效或请求被拒绝 http=%d code=%d", stage, httpStatus, code))
 }
 
 func appProfileResult(response *larkcore.ApiResp) (int, bool) {

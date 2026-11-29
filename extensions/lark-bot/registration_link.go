@@ -75,10 +75,10 @@ func registrationLink(raw, userCode, name, avatar string) (string, error) {
 	q.Set("source", "go-sdk/collie")
 	q.Set("createOnly", "true")
 	q.Set("addons", base64.RawURLEncoding.EncodeToString(compressed.Bytes()))
-	if name != "" && validBotName(name) {
+	if name != "" {
 		q.Set("name", name)
 	}
-	if validAvatarURL(avatar) {
+	if avatar != "" {
 		q.Set("avatar", avatar)
 	}
 	link.RawQuery = q.Encode()
