@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -242,5 +245,48 @@ func TestMultiBotRejectsDuplicateApplicationAndRestoreKeepsLoggedOutRow(t *testi
 	if len(bots) != 1 || bots[0].ID != "first" || bots[0].Binding != nil ||
 		bots[0].AppID != "cli_first" || bots[0].State != "not_signed_in" {
 		t.Fatalf("logout lost reconnect metadata or restored an inactive binding: %+v", bots)
+	}
+}
+
+func TestAbandonedDraftExpiresAfterPairingRecovery(t *testing.T) {
+	dir := t.TempDir()
+	h := &scopedFixtureHost{secrets: make(map[string]secretBlob)}
+	m := startBotManager(t, h, &fixturePlatform{}, dir, true)
+	defer m.close()
+	const id = "draft"
+	if _, err := managerCall(t, m, "connector.login.step", loginParams{BotID: id, Config: &botConfig{LoginMethod: "manual"}}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.find(id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Second)
+	b.draftExpiry.Store(past.UnixNano())
+	m.expireDrafts()
+	if _, err := m.find(id, false); err != nil {
+		t.Fatal("an active pairing was retired")
+	}
+
+	b.mu.Lock()
+	b.pairing.expires = past
+	b.pairing.registration = &registration{}
+	b.mu.Unlock()
+	b.expirePairing()
+	m.expireDrafts()
+	if _, err := m.find(id, false); err != nil {
+		t.Fatal("a registration fallback was retired before its recovery deadline")
+	}
+
+	b.mu.Lock()
+	b.pairing.expires = past
+	b.mu.Unlock()
+	b.expirePairing()
+	m.expireDrafts()
+	if _, err := m.find(id, false); err == nil {
+		t.Fatal("an abandoned draft remained in the registry")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bots", id)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("abandoned state directory still exists: %v", err)
 	}
 }

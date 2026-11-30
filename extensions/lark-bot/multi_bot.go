@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 const (
@@ -17,9 +19,10 @@ const (
 
 type managedBot struct {
 	*bot
-	id      string
-	life    sync.RWMutex
-	removed bool
+	id          string
+	life        sync.RWMutex
+	removed     bool
+	draftExpiry atomic.Int64
 }
 
 type botEntry struct {
@@ -61,6 +64,7 @@ func (m *botManager) botDir(id string) string {
 
 func (m *botManager) open(id string, restore bool) (*managedBot, *rpcError) {
 	child := &managedBot{bot: newBot(m.host, m.factory), id: id}
+	child.touchDraft()
 	p := m.params
 	p.Extension.DataDir = m.botDir(id)
 	if id != defaultBotID {
@@ -129,6 +133,7 @@ func (m *botManager) initialize(p initParams) (*initResult, *rpcError) {
 		m.bots[id] = b
 		m.order = append(m.order, id)
 	}
+	first.run(func() { first.work(nil, m.expireDrafts) })
 	m.ready = true
 	return &initResult{1, extensionID, version}, nil
 }
@@ -145,10 +150,16 @@ func (m *botManager) snapshot() ([]*managedBot, bool, bool) {
 
 func (m *botManager) close() {
 	list, _, _ := m.snapshot()
+	if len(list) == 0 {
+		return
+	}
 	for _, b := range list {
 		b.cancel()
 	}
-	for _, b := range list {
+	// The first bot runs draft expiry, which can close other bots.
+	list[0].close()
+	list, _, _ = m.snapshot()
+	for _, b := range list[1:] {
 		b.close()
 	}
 }
@@ -232,6 +243,7 @@ func (m *botManager) handle(ctx context.Context, method string, raw json.RawMess
 		if b.removed {
 			return nil, missingBot()
 		}
+		b.touchDraft()
 		return b.login(ctx, req)
 	case "connector.logout", "connector.bot_profile.update", "connector.bot.remove":
 		b, err := m.find(target.BotID, false)
@@ -330,25 +342,57 @@ func (m *botManager) remove(ctx context.Context, b *managedBot) *rpcError {
 	b.mu.Unlock()
 	b.releaseApp(meta.AppID)
 	if b.id != defaultBotID {
-		m.mu.Lock()
-		order := slices.DeleteFunc(slices.Clone(m.order), func(id string) bool { return id == b.id })
-		err := m.bots[defaultBotID].store.put(bucketMeta, botIndexKey, order)
-		if err != nil {
-			m.mu.Unlock()
-			return internalError("无法保存机器人列表")
+		if err := m.retire(b); err != nil {
+			return err
 		}
-		b.removed = true
-		m.order = order
-		dir := m.botDir(b.id)
-		m.mu.Unlock()
-		b.close()
-		if err := os.RemoveAll(dir); err != nil {
-			logFailure("机器人已移除，无法清理本地队列目录")
-		}
-		m.mu.Lock()
-		delete(m.bots, b.id)
-		m.mu.Unlock()
 	}
 	b.notify("status", "outbox")
+	return nil
+}
+
+func (b *managedBot) touchDraft() { b.draftExpiry.Store(time.Now().Add(pairTTL).UnixNano()) }
+
+func (m *botManager) expireDrafts() {
+	list, _, _ := m.snapshot()
+	now := time.Now().UnixNano()
+	for _, b := range list {
+		if b.id == defaultBotID || b.draftExpiry.Load() > now || !b.life.TryLock() {
+			continue
+		}
+		b.mu.RLock()
+		// Keep registered apps with a recovery step and any bot whose storage
+		// outcome is uncertain. A finished login persists metadata before use.
+		expired := !b.removed && b.draftExpiry.Load() <= now && b.active == nil &&
+			b.pairing == nil && b.metadata.AppID == "" && b.startError == "" && !b.restoring
+		b.mu.RUnlock()
+		if expired {
+			if err := m.retire(b); err != nil {
+				logFailure(err.Message)
+			}
+		}
+		b.life.Unlock()
+	}
+}
+
+// retire drops a non-default slot. Its caller holds the slot's lifecycle lock.
+func (m *botManager) retire(b *managedBot) *rpcError {
+	m.mu.Lock()
+	order := slices.DeleteFunc(slices.Clone(m.order), func(id string) bool { return id == b.id })
+	err := m.bots[defaultBotID].store.put(bucketMeta, botIndexKey, order)
+	if err != nil {
+		m.mu.Unlock()
+		return internalError("无法保存机器人列表")
+	}
+	b.removed = true
+	m.order = order
+	dir := m.botDir(b.id)
+	m.mu.Unlock()
+	b.close()
+	if err := os.RemoveAll(dir); err != nil {
+		logFailure("机器人已移除，无法清理本地队列目录")
+	}
+	m.mu.Lock()
+	delete(m.bots, b.id)
+	m.mu.Unlock()
 	return nil
 }
