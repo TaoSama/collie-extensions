@@ -45,7 +45,7 @@ func TestSDKOpenAPIRequests(t *testing.T) {
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer test-token" {
 			t.Error("bot info request used wrong credentials")
 		}
-		httpJSON(t, w, map[string]any{"code": 0, "bot": map[string]string{"open_id": "ou_robot"}})
+		httpJSON(t, w, map[string]any{"code": 0, "bot": map[string]string{"open_id": "ou_robot", "app_name": "示例机器人", "avatar_url": "https://sf3-cn.feishucdn.com/example.png"}})
 	})
 	mux.HandleFunc("/open-apis/application/v6/applications/cli_fixture", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer test-token" ||
@@ -90,6 +90,10 @@ func TestSDKOpenAPIRequests(t *testing.T) {
 	ctx := context.Background()
 	if botID, err := sdk.identity(ctx); err != nil || botID != "ou_robot" {
 		t.Fatalf("failed to fetch verified identity: %s %v", botID, err)
+	}
+	if info, err := sdk.(botInfoReader).botInfo(ctx); err != nil ||
+		info.Name != "示例机器人" || info.AvatarURL != "https://sf3-cn.feishucdn.com/example.png" {
+		t.Fatalf("failed to fetch profile: %+v %v", info, err)
 	}
 	if owner, err := sdk.applicationCreator(ctx); err != nil || owner != "ou_owner" {
 		t.Fatalf("failed to fetch the application creator: %s %v", owner, err)

@@ -19,7 +19,7 @@ func main() {
 	protocolOut := os.Stdout
 	os.Stdout = os.Stderr
 	peer := newWire(protocolOut)
-	bot := newBot(peer, sdkFactory{})
+	bot := newBotManager(peer, sdkFactory{})
 	err := peer.serve(context.Background(), os.Stdin, bot.handle)
 	bot.close()
 	if err != nil {

@@ -19,7 +19,7 @@ func TestNDJSONHandshakeAndNestedSecretsRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := newWire(program)
-	b := newBot(w, &fixturePlatform{})
+	b := newBotManager(w, &fixturePlatform{})
 	done := make(chan error, 1)
 	go func() {
 		done <- w.serve(context.Background(), program, b.handle)
@@ -84,7 +84,7 @@ func TestNDJSONHandshakeAndNestedSecretsRPC(t *testing.T) {
 		raw, f := read()
 		switch f.ID {
 		case "h3":
-			if raw != "{\"id\":\"h3\",\"result\":{\"protocol\":1,\"id\":\"lark-bot\",\"version\":\"0.1.3\"}}\n" {
+			if raw != "{\"id\":\"h3\",\"result\":{\"protocol\":1,\"id\":\"lark-bot\",\"version\":\""+version+"\"}}\n" {
 				t.Fatalf("unexpected initialize result: %s", raw)
 			}
 		case "p1":

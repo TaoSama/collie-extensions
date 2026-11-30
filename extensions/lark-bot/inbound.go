@@ -178,6 +178,10 @@ func (b *bot) onMessage(ep *endpoint, event *larkim.P2MessageReceiveV1) error {
 	in.Chat = "飞书群聊"
 	if in.ChatKind == "dm" {
 		in.Chat = "飞书私聊"
+		if b.metadata.Name != "" {
+			in.Chat = b.metadata.Name
+		}
+		in.ChatAvatar = b.metadata.AvatarURL
 	}
 	human := true
 	in.Owner, in.HumanSender = &owner, &human

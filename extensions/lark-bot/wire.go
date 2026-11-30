@@ -14,8 +14,9 @@ import (
 
 const (
 	extensionID = "lark-bot"
-	version     = "0.1.3"
+	version     = "0.1.6"
 	capDecision = "decision_respond"
+	capMultiBot = "multi_bot"
 	maxFrame    = 64 << 20
 )
 
@@ -196,12 +197,14 @@ type initParams struct {
 		Version string `json:"version"`
 		DataDir string `json:"data_dir"`
 	} `json:"extension"`
-	Config struct {
-		AppID        string `json:"app_id"`
-		LoginMethod  string `json:"login_method"`
-		SignupName   string `json:"signup_name"`
-		SignupAvatar string `json:"signup_avatar"`
-	} `json:"config"`
+	Config botConfig `json:"config"`
+}
+
+type botConfig struct {
+	AppID        string `json:"app_id"`
+	LoginMethod  string `json:"login_method"`
+	SignupName   string `json:"signup_name"`
+	SignupAvatar string `json:"signup_avatar"`
 }
 
 type initResult struct {
@@ -224,11 +227,18 @@ type status struct {
 	Binding   *binding       `json:"binding,omitempty"`
 }
 
+type botTarget struct {
+	contribution
+	BotID string `json:"bot_id,omitempty"`
+}
+
 type loginParams struct {
 	contribution
-	Step      string `json:"step"`
-	Secret    string `json:"secret"`
-	AvatarURL string `json:"signup_avatar_url"`
+	BotID     string     `json:"bot_id,omitempty"`
+	Config    *botConfig `json:"config,omitempty"`
+	Step      string     `json:"step"`
+	Secret    string     `json:"secret"`
+	AvatarURL string     `json:"signup_avatar_url"`
 }
 
 type loginStep struct {
@@ -257,6 +267,7 @@ type message struct {
 	ChatID       string   `json:"chat_id,omitempty"`
 	Chat         string   `json:"chat,omitempty"`
 	ChatKind     string   `json:"chat_kind,omitempty"`
+	ChatAvatar   string   `json:"chat_avatar,omitempty"`
 	Sender       string   `json:"sender,omitempty"`
 	Owner        *bool    `json:"owner,omitempty"`
 	Addressed    bool     `json:"addressed,omitempty"`
