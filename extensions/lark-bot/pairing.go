@@ -45,8 +45,13 @@ func (b *bot) restore() {
 		logFailure("无法读取机器人资料缓存")
 		info = botMetadata{}
 	}
+	id, err := b.store.bindingID()
+	if err != nil {
+		b.setStartupError("无法读取已保存的机器人绑定")
+		return
+	}
 	b.mu.Lock()
-	b.metadata = info
+	b.metadata, b.savedBinding = info, binding{ID: id}
 	b.mu.Unlock()
 	creds, found, err := b.loadCredentials(b.ctx)
 	if err != nil {
@@ -57,6 +62,9 @@ func (b *bot) restore() {
 		b.setStartupError("无法整理机器人绑定数据")
 		return
 	}
+	b.mu.Lock()
+	b.savedBinding = creds.Binding
+	b.mu.Unlock()
 	if !found {
 		if b.reserveApp != nil && info.AppID != "" && !b.reserveApp(info.AppID) {
 			b.setStartupError("此飞书应用已用于另一只机器人")
@@ -385,8 +393,8 @@ func (b *bot) preparePairing(ctx context.Context, p *pairing, secret, creator st
 		return loginStep{}, nil
 	}
 	p.source = p.target
-	// One live socket per application. Reuse the verified socket for proof,
-	// then switch credentials only after the new binding has been saved.
+	// Reuse the existing socket for proof when it can receive the code.
+	// Otherwise try the new credentials while keeping the old socket intact.
 	if old := b.active; old != nil && old.AppID == p.appID && old.endpoint.ctx.Err() == nil {
 		switch {
 		case old.BotID == botID && old.Secret == secret:
@@ -395,7 +403,6 @@ func (b *bot) preparePairing(ctx context.Context, p *pairing, secret, creator st
 		case old.BotID == botID && old.endpoint.online.Load():
 			p.source = old.endpoint
 		default:
-			old.endpoint.cancel()
 			b.listen(p.target)
 		}
 	} else {
@@ -466,6 +473,7 @@ func (b *bot) logout(ctx context.Context) *rpcError {
 	}
 	b.mu.Lock()
 	b.disableLocked()
+	b.savedBinding = binding{}
 	b.startError, b.pairingHint = "", ""
 	err := b.store.retainBinding("", false)
 	b.mu.Unlock()

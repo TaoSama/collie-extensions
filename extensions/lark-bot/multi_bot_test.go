@@ -13,7 +13,8 @@ import (
 
 type scopedFixtureHost struct {
 	fixtureHost
-	secrets map[string]secretBlob
+	secrets    map[string]secretBlob
+	failLoadID string
 }
 
 func (h *scopedFixtureHost) Call(ctx context.Context, method string, req, out any) error {
@@ -31,6 +32,9 @@ func (h *scopedFixtureHost) Call(ctx context.Context, method string, req, out an
 	defer h.mu.Unlock()
 	switch method {
 	case "connector.secrets.load":
+		if id == h.failLoadID {
+			return errors.New("fixture load failed")
+		}
 		*out.(*secretBlob) = h.secrets[id]
 	case "connector.secrets.save":
 		h.secrets[id] = req.(secretBlob)
@@ -245,6 +249,31 @@ func TestMultiBotRejectsDuplicateApplicationAndRestoreKeepsLoggedOutRow(t *testi
 	if len(bots) != 1 || bots[0].ID != "first" || bots[0].Binding != nil ||
 		bots[0].AppID != "cli_first" || bots[0].State != "not_signed_in" {
 		t.Fatalf("logout lost reconnect metadata or restored an inactive binding: %+v", bots)
+	}
+}
+
+func TestMultiBotReportsSavedBindingOnCredentialLoadFailure(t *testing.T) {
+	dir := t.TempDir()
+	h := &scopedFixtureHost{secrets: make(map[string]secretBlob)}
+	factory := multiFixtureFactory{"cli_first": &fixturePlatform{}, "cli_second": &fixturePlatform{}}
+	m := startBotManager(t, h, factory, dir, true)
+	managedFixturePair(t, m, defaultBotID, "cli_first", "ou_first", "oc_first", &botConfig{AppID: "cli_first", LoginMethod: "manual"})
+	second := managedFixturePair(t, m, "second", "cli_second", "ou_second", "oc_second", &botConfig{AppID: "cli_second", LoginMethod: "manual"})
+	m.close()
+
+	h.failLoadID = extensionID + ":second"
+	m = startBotManager(t, h, factory, dir, true)
+	defer m.close()
+	got, err := managerCall(t, m, "connector.status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := got.(multiStatus)
+	if st.State != "ok" || len(st.Bots) != 2 || st.Bots[0].State != "ok" {
+		t.Fatalf("first bot should still be available: %+v", st)
+	}
+	if b := st.Bots[1]; b.ID != "second" || b.State != "error" || b.Binding == nil || b.Binding.ID != second.Binding.ID {
+		t.Fatalf("second bot lost its saved binding on credential load failure: %+v", b)
 	}
 }
 

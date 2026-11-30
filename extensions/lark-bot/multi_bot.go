@@ -356,7 +356,7 @@ func (m *botManager) expireDrafts() {
 	list, _, _ := m.snapshot()
 	now := time.Now().UnixNano()
 	for _, b := range list {
-		if b.id == defaultBotID || b.draftExpiry.Load() > now || !b.life.TryLock() {
+		if b.id == defaultBotID || b.draftExpiry.Load() > now || b.current() != nil || !b.life.TryLock() {
 			continue
 		}
 		b.mu.RLock()

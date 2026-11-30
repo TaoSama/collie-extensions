@@ -19,6 +19,7 @@ const (
 	bucketCards  = "cards"
 	bucketClicks = "clicks"
 	bucketMeta   = "meta"
+	bindingKey   = "binding"
 	maxInbox     = 4096
 	maxClicks    = 1024
 )
@@ -109,10 +110,19 @@ func (s *store) remove(bucket, key string) error {
 
 var bindingBuckets = []string{bucketInbox, bucketSeen, bucketChats, bucketSends, bucketCards, bucketClicks}
 
+func (s *store) bindingID() (string, error) {
+	var id string
+	err := s.db.View(func(tx *bolt.Tx) error {
+		id = string(tx.Bucket([]byte(bucketMeta)).Get([]byte(bindingKey)))
+		return nil
+	})
+	return id, err
+}
+
 func (s *store) retainBinding(id string, preserveLegacy bool) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
 		meta := tx.Bucket([]byte(bucketMeta))
-		key := []byte("binding")
+		key := []byte(bindingKey)
 		previous := meta.Get(key)
 		if previous != nil && string(previous) == id {
 			return nil

@@ -98,6 +98,7 @@ type bot struct {
 	restoring    bool
 	startError   string
 	pairingHint  string
+	savedBinding binding
 	store        *store
 	metadata     botMetadata
 	appID        string
@@ -259,13 +260,16 @@ func (b *bot) statusLocked() status {
 		return status{State: "not_signed_in", Detail: map[string]any{"phase": "正在恢复应用凭证"}}
 	}
 	if b.active == nil {
+		st := status{State: "not_signed_in"}
+		if saved := b.savedBinding; b.multi && saved.ID != "" {
+			st.Binding = &saved
+		}
 		if b.pairingHint != "" {
-			return status{State: "not_signed_in", Error: b.pairingHint, Detail: map[string]any{"phase": b.pairingHint}}
+			st.Error, st.Detail = b.pairingHint, map[string]any{"phase": b.pairingHint}
+		} else if b.startError != "" {
+			st.State, st.Error = "error", b.startError
 		}
-		if b.startError != "" {
-			return status{State: "error", Error: b.startError}
-		}
-		return status{State: "not_signed_in"}
+		return st
 	}
 	active := b.active
 	phase := "长连接未就绪"
@@ -327,6 +331,7 @@ func (b *bot) installLocked(creds credentials, ep *endpoint) {
 		}
 	}
 	b.active = &session{credentials: creds, endpoint: ep, ctx: ctx, cancel: cancel}
+	b.savedBinding = creds.Binding
 	b.startError, b.pairingHint = "", ""
 }
 
