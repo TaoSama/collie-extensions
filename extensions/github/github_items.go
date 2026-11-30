@@ -277,6 +277,21 @@ func githubReadItems(ctx context.Context, g *githubClient, login string, opts gi
 		old[it.ID] = it
 	}
 	items := make(map[string]githubItem)
+	pullRequests := make(map[string]githubSubject)
+	readSubject := func(it githubItem) (githubSubject, error) {
+		if it.Type != "PullRequest" {
+			return githubSubjectAt(ctx, g, it)
+		}
+		path := it.apiPath()
+		if pr, ok := pullRequests[path]; ok {
+			return pr, nil
+		}
+		pr, err := githubSubjectAt(ctx, g, it)
+		if err == nil {
+			pullRequests[path] = pr
+		}
+		return pr, err
+	}
 	for _, n := range notifications {
 		it, ok := notificationItem(n, opts)
 		if !ok {
@@ -286,7 +301,7 @@ func githubReadItems(ctx context.Context, g *githubClient, login string, opts gi
 			it.Actor, it.URL, it.Kind, it.Why = prior.Actor, prior.URL, prior.Kind, prior.Why
 			it.NeedsMe = opts.needs(it.Kind)
 		} else {
-			subject, err := githubSubjectAt(ctx, g, it)
+			subject, err := readSubject(it)
 			if err != nil {
 				if err := githubItemError(ctx, it.ID, err, items, old); err != nil {
 					return nil, err
@@ -297,7 +312,7 @@ func githubReadItems(ctx context.Context, g *githubClient, login string, opts gi
 		}
 		items[it.ID] = it
 	}
-	if err := githubOwnFailures(ctx, g, login, opts, items, old); err != nil {
+	if err := githubOwnFailures(ctx, g, login, opts, items, old, readSubject); err != nil {
 		return nil, err
 	}
 	result := make([]githubItem, 0, len(items))
@@ -313,7 +328,7 @@ func githubReadItems(ctx context.Context, g *githubClient, login string, opts gi
 	return result, nil
 }
 
-func githubOwnFailures(ctx context.Context, g *githubClient, login string, opts githubOptions, items, old map[string]githubItem) error {
+func githubOwnFailures(ctx context.Context, g *githubClient, login string, opts githubOptions, items, old map[string]githubItem, readSubject func(githubItem) (githubSubject, error)) error {
 	q := url.Values{"q": {"is:pr is:open author:" + login}, "per_page": {"100"}}
 	return githubPages(ctx, g, githubQuery("/search/issues", q), func(page string) (http.Header, error) {
 		var found struct {
@@ -333,7 +348,7 @@ func githubOwnFailures(ctx context.Context, g *githubClient, login string, opts 
 			}
 			id := fmt.Sprintf("%s/pulls/%d", repo, p.Number)
 			it := githubItem{ID: id, Repo: repo, Number: p.Number, Type: "PullRequest"}
-			pr, err := githubSubjectAt(ctx, g, it)
+			pr, err := readSubject(it)
 			if err != nil {
 				if err := githubItemError(ctx, it.ID, err, items, old); err != nil {
 					return nil, err

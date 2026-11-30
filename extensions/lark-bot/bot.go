@@ -259,7 +259,7 @@ func (b *bot) status() status {
 		}
 	}
 	return status{State: "ok", Account: "飞书机器人", AccountID: active.BotID,
-		Binding: &active.Binding, Detail: map[string]any{"phase": phase, "profile_editable": !active.RegisteredApp && !active.RegisteredOwner}}
+		Binding: &active.Binding, Detail: map[string]any{"phase": phase, "profile_editable": active.profileEditable()}}
 }
 
 func (b *bot) notify(scopes ...string) {

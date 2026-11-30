@@ -29,6 +29,10 @@ type botProfileEditor interface {
 	updateProfile(context.Context, botProfileUpdate) *rpcError
 }
 
+func (s *session) profileEditable() bool {
+	return !s.RegisteredApp && !s.RegisteredOwner
+}
+
 func (b *bot) updateBotProfile(ctx context.Context, req botProfileUpdate) *rpcError {
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" && len(req.Avatar) == 0 {
@@ -55,7 +59,7 @@ func (b *bot) updateBotProfile(ctx context.Context, req botProfileUpdate) *rpcEr
 	if active == nil {
 		return failure("not_signed_in", "请先登录飞书机器人")
 	}
-	if active.RegisteredApp || active.RegisteredOwner {
+	if !active.profileEditable() {
 		return failure("not_supported", "扫码创建的应用请在飞书侧查看可用的资料编辑入口")
 	}
 	editor, ok := active.endpoint.api.(botProfileEditor)

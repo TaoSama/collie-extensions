@@ -258,6 +258,58 @@ func TestGitHubInboxSyncAndLocalDone(t *testing.T) {
 	}
 }
 
+func TestGitHubInboxSharesSuccessfulPRDetailsWithinSync(t *testing.T) {
+	var round, reads atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload string
+		switch r.URL.Path {
+		case "/notifications":
+			payload = `[{"reason":"subscribed","unread":true,"updated_at":"2026-11-29T12:00:00Z","subject":{"title":"Own PR","type":"PullRequest","url":"https://api.github.com/repos/o/repo/pulls/2"},"repository":{"full_name":"o/repo"}}]`
+		case "/search/issues":
+			payload = `{"items":[{"number":2,"repository_url":"https://api.github.com/repos/o/repo"}]}`
+		case "/repos/o/repo/pulls/2":
+			if reads.Add(1) == 1 && round.Load() == 3 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			head := strconv.Itoa(int(round.Load()))
+			payload = `{"title":"Own PR","state":"open","user":{"login":"owner"},"head":{"ref":"feature","sha":"` + head + `"}}`
+		case "/repos/o/repo/commits/" + strconv.Itoa(int(round.Load())) + "/check-runs":
+			payload = `{"check_runs":[{"id":17,"status":"completed","conclusion":"failure","name":"test"}]}`
+		case "/repos/o/repo/commits/" + strconv.Itoa(int(round.Load())) + "/status":
+			payload = `{"statuses":[]}`
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if _, err := w.Write([]byte(payload)); err != nil {
+			t.Errorf("write fixture: %v", err)
+		}
+	}))
+	defer mock.Close()
+
+	client := &githubClient{base: mock.URL, token: "test", http: mock.Client()}
+	opts := githubSettings(nil)
+	var previous []githubItem
+	for i, wantReads := range []int32{1, 1, 2} {
+		round.Store(int32(i + 1))
+		reads.Store(0)
+		items, err := githubReadItems(t.Context(), client, "owner", opts, previous, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 1 || items[0].Kind != "ci" || !items[0].NeedsMe ||
+			!strings.HasPrefix(items[0].Version, strconv.Itoa(i+1)+":") {
+			t.Fatalf("sync %d: unexpected CI item: %+v", i+1, items)
+		}
+		if got := reads.Load(); got != wantReads {
+			t.Errorf("sync %d: PR detail GETs = %d, want %d", i+1, got, wantReads)
+		}
+		previous = items
+	}
+}
+
 func TestGitHubRateLimitHeaders(t *testing.T) {
 	now := time.Unix(10000, 0)
 	for _, tc := range []struct {

@@ -122,6 +122,9 @@ func TestBotProfileUploadsAvatarAndPatchesTheBoundApp(t *testing.T) {
 	defer b.close()
 	b.installLocked(credentials{AppID: "cli_fixture"}, b.createEndpoint("cli_fixture", api))
 
+	if got := b.status().Detail["profile_editable"]; got != true {
+		t.Fatalf("profile_editable = %v for an existing app", got)
+	}
 	if err := b.updateBotProfile(context.Background(), botProfileUpdate{Name: " 新名称 ", Avatar: avatar.Bytes()}); err != nil {
 		t.Fatal(err)
 	}
@@ -139,9 +142,18 @@ func TestBotProfileUploadsAvatarAndPatchesTheBoundApp(t *testing.T) {
 	if err := b.updateBotProfile(context.Background(), botProfileUpdate{Avatar: []byte("not an image")}); err == nil || err.Code != "invalid_params" {
 		t.Fatal("invalid image was accepted")
 	}
-	b.active.RegisteredApp = true
-	if err := b.updateBotProfile(context.Background(), botProfileUpdate{Name: "新名称"}); err == nil || err.Code != "not_supported" {
-		t.Fatal("unsupported registration source reached profile write")
+	for _, creds := range []credentials{
+		{AppID: "cli_fixture", RegisteredApp: true},
+		{AppID: "cli_fixture", RegisteredOwner: true},
+	} {
+		b.installLocked(creds, b.active.endpoint)
+		if got := b.status().Detail["profile_editable"]; got != false {
+			t.Fatalf("profile_editable = %v for a registered app", got)
+		}
+		if err := b.updateBotProfile(context.Background(), botProfileUpdate{Name: "新名称"}); err == nil || err.Code != "not_supported" ||
+			err.Message != "扫码创建的应用请在飞书侧查看可用的资料编辑入口" {
+			t.Fatalf("unexpected error for registered app: %v", err)
+		}
 	}
 	if len(requests) != 0 {
 		t.Fatal("rejected changes reached Feishu")
