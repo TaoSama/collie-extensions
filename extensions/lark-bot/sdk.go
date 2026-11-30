@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -61,25 +62,35 @@ func (factory sdkFactory) open(appID, secret string) platform {
 }
 
 func (sdk *sdkBot) identity(ctx context.Context) (string, error) {
+	info, err := sdk.botInfo(ctx)
+	return info.OpenID, err
+}
+
+func (sdk *sdkBot) botInfo(ctx context.Context) (botInfo, error) {
 	token, err := sdk.tenantToken(ctx)
 	if err != nil {
-		return "", errCredential
+		return botInfo{}, errCredential
 	}
 	resp, err := larkcore.Request(ctx, &larkcore.ApiReq{
 		HttpMethod: http.MethodGet, ApiPath: "/open-apis/bot/v3/info",
 		SupportedAccessTokenTypes: []larkcore.AccessTokenType{larkcore.AccessTokenTypeTenant},
 	}, sdk.config, larkcore.WithTenantAccessToken(token))
 	var body struct {
-		Code *int `json:"code"`
-		Bot  struct {
-			OpenID string `json:"open_id"`
-		} `json:"bot"`
+		Code *int    `json:"code"`
+		Bot  botInfo `json:"bot"`
 	}
-	if err != nil || resp.StatusCode != http.StatusOK || json.Unmarshal(resp.RawBody, &body) != nil ||
+	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || json.Unmarshal(resp.RawBody, &body) != nil ||
 		body.Code == nil || *body.Code != 0 || !platformID(body.Bot.OpenID, "ou_") {
-		return "", errCredential
+		return botInfo{}, errCredential
 	}
-	return body.Bot.OpenID, nil
+	body.Bot.Name = strings.TrimSpace(body.Bot.Name)
+	if !validBotName(body.Bot.Name) {
+		body.Bot.Name = ""
+	}
+	if !validBotAvatar(body.Bot.AvatarURL) {
+		body.Bot.AvatarURL = ""
+	}
+	return body.Bot, nil
 }
 
 // creatorLookupError contains only diagnostics safe to report to the host.

@@ -53,6 +53,8 @@ type credentials struct {
 	OwnerTenant     string    `json:"owner_tenant,omitempty"`
 	Binding         binding   `json:"binding"`
 	OwnerChat       string    `json:"owner_chat"`
+	Name            string    `json:"name,omitempty"`
+	AvatarURL       string    `json:"avatar_url,omitempty"`
 	RegisteredApp   bool      `json:"registered_app,omitempty"`
 	RegisteredOwner bool      `json:"registered_owner,omitempty"`
 	PairedAt        time.Time `json:"paired_at"`
@@ -75,12 +77,16 @@ type session struct {
 }
 
 type bot struct {
-	host      host
-	factory   platformFactory
-	registrar appRegistrar
-	ctx       context.Context
-	cancel    context.CancelFunc
-	bg        sync.WaitGroup
+	host       host
+	factory    platformFactory
+	registrar  appRegistrar
+	secretKey  string
+	multi      bool
+	reserveApp func(string) bool
+	releaseApp func(string)
+	ctx        context.Context
+	cancel     context.CancelFunc
+	bg         sync.WaitGroup
 
 	// Control operations can call out. Status and event handlers only take mu.
 	control      sync.Mutex
@@ -92,7 +98,9 @@ type bot struct {
 	restoring    bool
 	startError   string
 	pairingHint  string
+	savedBinding binding
 	store        *store
+	metadata     botMetadata
 	appID        string
 	createApp    bool
 	signupName   string
@@ -104,7 +112,7 @@ type bot struct {
 
 func newBot(host host, factory platformFactory) *bot {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &bot{host: host, factory: factory, registrar: feishuRegistrar, ctx: ctx, cancel: cancel, inboxWake: make(chan struct{}, 1), clickWake: make(chan struct{}, 1)}
+	return &bot{host: host, factory: factory, registrar: feishuRegistrar, secretKey: extensionID, ctx: ctx, cancel: cancel, inboxWake: make(chan struct{}, 1), clickWake: make(chan struct{}, 1)}
 }
 
 func (b *bot) close() {
@@ -178,6 +186,10 @@ func (b *bot) handle(ctx context.Context, method string, raw json.RawMessage) (a
 }
 
 func (b *bot) initialize(p initParams) (any, *rpcError) {
+	return b.initializeState(p, true)
+}
+
+func (b *bot) initializeState(p initParams, restore bool) (any, *rpcError) {
 	if p.Protocol != 1 {
 		return nil, failure("wrong_protocol", "需要 Collie 扩展协议 v1")
 	}
@@ -199,8 +211,10 @@ func (b *bot) initialize(p initParams) (any, *rpcError) {
 	b.signupName = strings.TrimSpace(p.Config.SignupName)
 	b.signupAvatar = strings.TrimSpace(p.Config.SignupAvatar)
 	b.decisions = slices.Contains(p.Host.Capabilities, capDecision)
-	b.initialized, b.restoring = true, true
-	b.run(b.restore)
+	b.initialized, b.restoring = true, restore
+	if restore {
+		b.run(b.restore)
+	}
 	b.run(func() { b.work(b.inboxWake, b.deliverInbox) })
 	b.run(func() { b.work(b.clickWake, b.deliverDecisions) })
 	b.run(func() { b.work(nil, b.expirePairing) })
@@ -238,28 +252,36 @@ func (b *bot) current() *session {
 func (b *bot) status() status {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	return b.statusLocked()
+}
+
+func (b *bot) statusLocked() status {
 	if b.restoring {
 		return status{State: "not_signed_in", Detail: map[string]any{"phase": "正在恢复应用凭证"}}
 	}
 	if b.active == nil {
+		st := status{State: "not_signed_in"}
+		if saved := b.savedBinding; b.multi && saved.ID != "" {
+			st.Binding = &saved
+		}
 		if b.pairingHint != "" {
-			return status{State: "not_signed_in", Error: b.pairingHint, Detail: map[string]any{"phase": b.pairingHint}}
+			st.Error, st.Detail = b.pairingHint, map[string]any{"phase": b.pairingHint}
+		} else if b.startError != "" {
+			st.State, st.Error = "error", b.startError
 		}
-		if b.startError != "" {
-			return status{State: "error", Error: b.startError}
-		}
-		return status{State: "not_signed_in"}
+		return st
 	}
 	active := b.active
 	phase := "长连接未就绪"
-	if active.endpoint.online.Load() {
+	online := active.endpoint.online.Load()
+	if online {
 		phase = "长连接已建立"
 		if active.RegisteredOwner && active.OwnerChat == "" {
 			phase += " · 等待主人首条私聊"
 		}
 	}
 	return status{State: "ok", Account: "飞书机器人", AccountID: active.BotID,
-		Binding: &active.Binding, Detail: map[string]any{"phase": phase, "profile_editable": active.profileEditable()}}
+		Binding: &active.Binding, Detail: map[string]any{"phase": phase, "profile_editable": active.profileEditable(), "connected": online}}
 }
 
 func (b *bot) notify(scopes ...string) {
@@ -292,6 +314,9 @@ func (b *bot) listen(ep *endpoint) {
 				changed := ep.online.Swap(online) != online
 				if current := b.current(); changed && current != nil && current.endpoint == ep {
 					b.notify("status")
+					if online {
+						b.run(func() { b.refreshMetadata(current) })
+					}
 				}
 			})
 	})
@@ -306,6 +331,7 @@ func (b *bot) installLocked(creds credentials, ep *endpoint) {
 		}
 	}
 	b.active = &session{credentials: creds, endpoint: ep, ctx: ctx, cancel: cancel}
+	b.savedBinding = creds.Binding
 	b.startError, b.pairingHint = "", ""
 }
 

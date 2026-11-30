@@ -298,6 +298,39 @@ func TestPairingIsProvenAndRebindingIsAtomic(t *testing.T) {
 	}
 }
 
+func TestSameAppRebindingKeepsOldEndpointUntilCommit(t *testing.T) {
+	h, p := &fixtureHost{}, &fixturePlatform{}
+	b := fixtureBot(t, t.TempDir(), "", nil, h, p)
+	defer b.close()
+	proof, ep := pairStart(t, b, "cli_fixture")
+	first := pairFinish(t, b, proof, ep, "ou_owner", "oc_private")
+	waitFor(t, first.endpoint.online.Load)
+	// Model a rotated secret with a disconnected old socket.
+	b.mu.Lock()
+	first.Secret = "old-fixture-secret"
+	first.endpoint.online.Store(false)
+	b.mu.Unlock()
+
+	proof, ep = pairStart(t, b, first.AppID)
+	if ep == first.endpoint || first.endpoint.ctx.Err() != nil {
+		t.Fatal("re-pairing stopped the old endpoint before proof")
+	}
+	event := imEvent(ep.appID, "p2p", "oc_private", "om_next_proof", "ou_owner", pairPrefix+proof.Secret, time.Now())
+	if err := b.onMessage(ep, event); err != nil {
+		t.Fatal(err)
+	}
+	h.failSave = true
+	step, err := b.login(t.Context(), proof)
+	if err == nil || step.Done || first.endpoint.ctx.Err() != nil || b.current() != first {
+		t.Fatalf("failed commit cancelled the old endpoint: %+v %v", step, err)
+	}
+	h.failSave = false
+	second := pairFinish(t, b, proof, ep, "ou_owner", "oc_private")
+	if second.endpoint != ep || first.endpoint.ctx.Err() == nil {
+		t.Fatal("successful commit did not replace the old endpoint")
+	}
+}
+
 func TestInboundReplayAndStructuredMentions(t *testing.T) {
 	dir := t.TempDir()
 	h, p := &fixtureHost{receiveErr: failure("hub_unavailable", "offline")}, &fixturePlatform{}

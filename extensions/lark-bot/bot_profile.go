@@ -66,7 +66,11 @@ func (b *bot) updateBotProfile(ctx context.Context, req botProfileUpdate) *rpcEr
 	if !ok {
 		return failure("not_supported", "当前机器人不支持更新资料")
 	}
-	return editor.updateProfile(ctx, req)
+	if err := editor.updateProfile(ctx, req); err != nil {
+		return err
+	}
+	b.run(func() { b.refreshMetadata(active) })
+	return nil
 }
 
 func (sdk *sdkBot) updateProfile(ctx context.Context, req botProfileUpdate) *rpcError {
