@@ -206,8 +206,23 @@ func (m *botManager) handle(ctx context.Context, method string, raw json.RawMess
 		return list[0].handle(ctx, method, raw)
 	}
 	var target botTarget
-	if err := decodeParams(raw, &target); err != nil {
-		return nil, err
+	var update botProfileUpdate
+	var profileErr *rpcError
+	if method == "connector.bot_profile.update" {
+		var profile struct {
+			botTarget
+			botProfileUpdate
+		}
+		profileErr = decodeParams(raw, &profile)
+		if profileErr == nil {
+			target, update = profile.botTarget, profile.botProfileUpdate
+		}
+	}
+	// Keep target errors ahead of malformed profile fields.
+	if method != "connector.bot_profile.update" || profileErr != nil {
+		if err := decodeParams(raw, &target); err != nil {
+			return nil, err
+		}
 	}
 	if target.Contribution != "" && target.Contribution != extensionID {
 		return nil, failure("no_contribution", "未知扩展接入项")
@@ -257,6 +272,12 @@ func (m *botManager) handle(ctx context.Context, method string, raw json.RawMess
 		defer b.life.RUnlock()
 		if b.removed {
 			return nil, missingBot()
+		}
+		if method == "connector.bot_profile.update" {
+			if profileErr != nil {
+				return nil, profileErr
+			}
+			return struct{}{}, b.updateBotProfile(ctx, update)
 		}
 		return b.handle(ctx, method, raw)
 	default:

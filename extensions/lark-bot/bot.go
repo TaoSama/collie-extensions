@@ -151,8 +151,23 @@ func (b *bot) handle(ctx context.Context, method string, raw json.RawMessage) (a
 		return struct{}{}, nil
 	}
 	var c contribution
-	if err := decodeParams(raw, &c); err != nil {
-		return nil, err
+	var update botProfileUpdate
+	var profileErr *rpcError
+	if method == "connector.bot_profile.update" {
+		var profile struct {
+			contribution
+			botProfileUpdate
+		}
+		profileErr = decodeParams(raw, &profile)
+		if profileErr == nil {
+			c, update = profile.contribution, profile.botProfileUpdate
+		}
+	}
+	// Keep contribution errors ahead of malformed profile fields.
+	if method != "connector.bot_profile.update" || profileErr != nil {
+		if err := decodeParams(raw, &c); err != nil {
+			return nil, err
+		}
 	}
 	if c.Contribution != "" && c.Contribution != extensionID {
 		return nil, failure("no_contribution", "未知扩展接入项")
@@ -167,11 +182,10 @@ func (b *bot) handle(ctx context.Context, method string, raw json.RawMessage) (a
 		}
 		return b.login(ctx, req)
 	case "connector.bot_profile.update":
-		var req botProfileUpdate
-		if err := decodeParams(raw, &req); err != nil {
-			return nil, err
+		if profileErr != nil {
+			return nil, profileErr
 		}
-		return struct{}{}, b.updateBotProfile(ctx, req)
+		return struct{}{}, b.updateBotProfile(ctx, update)
 	case "connector.logout":
 		return struct{}{}, b.logout(ctx)
 	case "channel.send":
