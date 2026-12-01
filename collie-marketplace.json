@@ -14,13 +14,13 @@
     },
     {
       "id": "homeassistant",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "name": "Home Assistant",
       "description": "在工作台查看白名单设备和能耗指标，确认后控制获准的灯光和开关。",
       "package": {
-        "url": "release:homeassistant-v0.1.0/homeassistant-0.1.0.tar.gz",
-        "sha256": "0cf1840aad7cf59a6a4f7bcf1b13cd41afa261f7386b88fc7c9e1a741594bf2b",
-        "size": 5244403
+        "url": "release:homeassistant-v0.1.1/homeassistant-0.1.1.tar.gz",
+        "sha256": "93b938d5c1f57535cb4820b180db3de69a4e2f8fba7f107e75cfbc56e2383980",
+        "size": 5252321
       }
     },
     {
