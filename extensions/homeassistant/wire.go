@@ -13,7 +13,7 @@ import (
 const (
 	protocolVersion = 1
 	extensionID     = "homeassistant"
-	version         = "0.1.0"
+	version         = "0.1.1"
 	maxFrame        = 1 << 20
 	rpcTimeout      = 12 * time.Second
 )

@@ -3,7 +3,7 @@
   "id": "homeassistant",
   "name": "Home Assistant",
   "label": "Home Assistant",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "在工作台查看白名单设备和能耗指标，确认后控制获准的灯光和开关。",
   "icon": "icon.svg",
   "engines": {"collie_protocol": 1},

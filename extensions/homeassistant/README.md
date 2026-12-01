@@ -4,7 +4,7 @@
 
 ## 安装与登录
 
-1. 将发布包解到 `COLLIE_HOME/ext/homeassistant/pkg/0.1.0/`，使 `collie-extension.json` 位于该目录。包提供 Linux amd64 和 macOS arm64 程序。
+1. 将发布包解到 `COLLIE_HOME/ext/homeassistant/pkg/0.1.1/`，使 `collie-extension.json` 位于该目录。包提供 Linux amd64 和 macOS arm64 程序。
 2. 在 Collie「接入」启用 Home Assistant，选择可以访问实例的运行节点，填写 `base_url`。同机默认使用 `http://127.0.0.1:8123`。其他目标使用受信任证书的 HTTPS，地址仅填写源。
 3. 在 Home Assistant 用户资料页创建长期访问令牌，建议使用专用的非管理员账号。通过「接入」的登录提示录入。运行节点校验后保存在 Collie 的节点端凭证文件中。更改地址后需重新授权。
 4. 在工作台「从扩展添加」选择 Home Assistant。给 Agent 的共享档由工作台设置控制，默认「不给」。需要只读时，将设备的 `control` 留空。
