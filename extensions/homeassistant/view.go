@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -92,7 +93,7 @@ func (s *session) render() view {
 	metrics := section{Title: "能耗与传感器"}
 	for _, m := range s.config.metrics {
 		state := s.states[m.ID]
-		item := row{Kind: "metric", Label: m.Label, Value: metricValue(m, state.Value)}
+		item := row{Kind: "metric", Label: m.Label, Value: metricValue(m, state, s.sensorRegistry[m.ID].Options.Sensor)}
 		if item.Value != noData {
 			item.Detail = "数据时间 · " + state.Updated.Format(time.RFC3339)
 
@@ -162,16 +163,39 @@ func operationLabel(state string) string {
 	return "关闭"
 }
 
-func metricValue(m metric, raw string) string {
-	value, ok := metricNumber(raw)
+const defaultFractionDigits = 2
+
+func metricValue(m metric, state haState, registry sensorDisplayOptions) string {
+	value, ok := metricNumber(state.Value)
 	if !ok {
 		return noData
 	}
 	out := strconv.FormatFloat(value, 'g', -1, 64)
+	precisionFound := false
+	for _, precision := range []*displayPrecision{registry.Display, state.Attributes.Display, registry.Suggested, state.Attributes.Suggested} {
+		if precision != nil && *precision >= 0 {
+			out = formatMetricNumber(value, int(*precision))
+			precisionFound = true
+			break
+		}
+	}
+	if !precisionFound && math.Trunc(value) != value {
+		out = strings.TrimRight(strings.TrimRight(formatMetricNumber(value, defaultFractionDigits), "0"), ".")
+	}
 	if m.Unit != "" {
 		out += " " + m.Unit
 	}
 	return out
+}
+
+func formatMetricNumber(value float64, digits int) string {
+	scale := math.Pow10(digits)
+	scaled := value * scale
+	// Round decimal midpoints away from zero, like the display formatter.
+	if _, fraction := math.Modf(scaled); math.Abs(fraction) == 0.5 {
+		value = math.Round(scaled) / scale
+	}
+	return strconv.FormatFloat(value, 'f', digits, 64)
 }
 
 func (s *session) read(purpose string) (readResult, *rpcError) {
@@ -215,7 +239,7 @@ func (s *session) read(purpose string) (readResult, *rpcError) {
 			continue
 		}
 		state := s.states[m.ID]
-		value := metricValue(m, state.Value)
+		value := metricValue(m, state, s.sensorRegistry[m.ID].Options.Sensor)
 		if value == noData {
 			if purpose != "snapshot" {
 				appendLine(fmt.Sprintf("- %s：%s\n", escapeMarkdown(m.Label), noData), time.Time{})

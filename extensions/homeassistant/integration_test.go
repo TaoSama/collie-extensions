@@ -22,6 +22,7 @@ const fixtureLight = "light.example"
 const fixtureSwitch = "switch.example"
 const fixtureSensor = "sensor.example_energy"
 const fixturePrivate = "sensor.example_private"
+const registryCommand = "config/entity_registry/get_entries"
 
 type fixtureHA struct {
 	url         string
@@ -96,8 +97,14 @@ func (f *fixtureHA) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.respond(w, struct {
 			haState
-			Attributes map[string]string `json:"attributes"`
-		}{s, map[string]string{"friendly_name": "untrusted-attribute-" + fixtureToken}})
+			Attributes struct {
+				sensorDisplayOptions
+				FriendlyName string `json:"friendly_name"`
+			} `json:"attributes"`
+		}{s, struct {
+			sensorDisplayOptions
+			FriendlyName string `json:"friendly_name"`
+		}{s.Attributes, "untrusted-attribute-" + fixtureToken}})
 	case r.Method == http.MethodPost && r.URL.Path == "/api/services/scene/apply":
 		var p struct {
 			Entities map[string]string `json:"entities"`
@@ -179,6 +186,23 @@ func (f *fixtureHA) serveWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := wsjson.Write(ctx, conn, wsFrame{ID: sub.ID, Type: "result", Success: true}); err != nil {
+		return
+	}
+	var request struct {
+		ID        int      `json:"id"`
+		Type      string   `json:"type"`
+		EntityIDs []string `json:"entity_ids"`
+	}
+	if err := wsjson.Read(ctx, conn, &request); err != nil {
+		return
+	}
+	if request.Type != registryCommand || !slices.Equal(request.EntityIDs, []string{fixtureSensor, fixturePrivate}) {
+		f.t.Errorf("invalid sensor registry request: %+v", request)
+		return
+	}
+	if err := wsjson.Write(ctx, conn, wsFrame{ID: request.ID, Type: "result", Success: true,
+		Result: json.RawMessage(`{"sensor.example_energy":{"options":{"sensor":{"display_precision":1,"suggested_display_precision":3}}}}`),
+	}); err != nil {
 		return
 	}
 	s := &fixtureStream{events: make(chan wsFrame, 8), drop: make(chan struct{})}
@@ -362,7 +386,7 @@ func TestWebSocketAllowlistReconnectAndSnapshots(t *testing.T) {
 	waitUntil(t, func() bool { return s.render().Status == wsReady })
 	unsolicited := f.set("sensor.unlisted", fixtureToken)
 	stream.send(unsolicited.ID, &unsolicited)
-	oldSample := f.set(fixtureSensor, "13.5")
+	oldSample := f.set(fixtureSensor, "13.500001")
 	stream.send(fixtureSensor, &oldSample)
 	waitUntil(t, func() bool { return readHas(s, "snapshot", "13.5 kWh") })
 	older := oldSample
@@ -371,7 +395,7 @@ func TestWebSocketAllowlistReconnectAndSnapshots(t *testing.T) {
 	stream.send(fixtureSensor, &older)
 	latest := f.set(fixtureSensor, "14")
 	stream.send(fixtureSensor, &latest)
-	waitUntil(t, func() bool { return readHas(s, "snapshot", "14 kWh") })
+	waitUntil(t, func() bool { return readHas(s, "snapshot", "14.0 kWh") })
 	v := callOK(t, a, "workbench.render", map[string]string{"view": viewID}).(view)
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -382,7 +406,8 @@ func TestWebSocketAllowlistReconnectAndSnapshots(t *testing.T) {
 			t.Fatalf("unexpected value in projection: %q", forbidden)
 		}
 	}
-	if !strings.Contains(string(raw), `"trend":[12,13.5,14]`) ||
+	if !strings.Contains(string(raw), `"value":"14.0 kWh"`) ||
+		!strings.Contains(string(raw), `"trend":[12,13.500001,14]`) ||
 		!strings.Contains(string(raw), "区域 A") || !strings.Contains(string(raw), noData) {
 		t.Fatalf("missing view contents: %s", raw)
 	}
@@ -408,7 +433,7 @@ func TestWebSocketAllowlistReconnectAndSnapshots(t *testing.T) {
 	f.set(fixtureSensor, "16")
 	stream = f.stream(t)
 	waitUntil(t, func() bool {
-		return s.render().Status == wsReady && readHas(s, "snapshot", "16 kWh")
+		return s.render().Status == wsReady && readHas(s, "snapshot", "16.0 kWh")
 	})
 	stream.send(fixtureSensor, nil)
 	waitUntil(t, func() bool { body, err := s.read("snapshot"); return err == nil && body.Markdown == "" })

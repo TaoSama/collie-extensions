@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"math"
@@ -33,17 +34,18 @@ const (
 )
 
 type session struct {
-	notifyStatus func()
-	ctx          context.Context
-	cancel       context.CancelFunc
-	config       config
-	ha           *haClient
-	mu           sync.RWMutex
-	status       connection
-	updated      time.Time
-	baselineAt   time.Time
-	states       map[string]haState
-	trends       map[string][]float64
+	notifyStatus   func()
+	ctx            context.Context
+	cancel         context.CancelFunc
+	config         config
+	ha             *haClient
+	mu             sync.RWMutex
+	status         connection
+	updated        time.Time
+	baselineAt     time.Time
+	states         map[string]haState
+	trends         map[string][]float64
+	sensorRegistry map[string]registryEntry
 }
 
 func newSession(ctx context.Context, c config, token string) *session {
@@ -74,6 +76,7 @@ func (s *session) setStatusLocked(status connection) bool {
 	if status == needsAuth {
 		clear(s.states)
 		clear(s.trends)
+		clear(s.sensorRegistry)
 		s.updated = time.Time{}
 		s.baselineAt = time.Time{}
 		s.cancel()
@@ -275,6 +278,20 @@ func (s *session) run() {
 func (s *session) watch(conn *websocket.Conn) error {
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
+	if len(s.config.metrics) != 0 {
+		ids := make([]string, 0, len(s.config.metrics))
+		for _, m := range s.config.metrics {
+			ids = append(ids, m.ID)
+		}
+		requestCtx, stop := context.WithTimeout(ctx, requestTimeout)
+		err := wsjson.Write(requestCtx, conn, map[string]any{
+			"id": sensorRegistryRequest, "type": "config/entity_registry/get_entries", "entity_ids": ids,
+		})
+		stop()
+		if err != nil {
+			return errOffline
+		}
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -306,6 +323,22 @@ func (s *session) watch(conn *websocket.Conn) error {
 		}
 		if message.Type == "auth_invalid" {
 			return errAuth
+		}
+		if message.ID == sensorRegistryRequest && message.Type == "result" && message.Success {
+			var entries map[string]registryEntry
+			if err := json.Unmarshal(message.Result, &entries); err == nil {
+				s.mu.Lock()
+				if s.status != needsAuth {
+					for id := range entries {
+						if s.config.sensors[id].ID == "" {
+							delete(entries, id)
+						}
+					}
+					s.sensorRegistry = entries
+				}
+				s.mu.Unlock()
+			}
+			continue
 		}
 		if message.ID != stateSubscription || message.Type != "event" || message.Event.Type != "state_changed" {
 			continue

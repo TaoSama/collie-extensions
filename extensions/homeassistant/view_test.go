@@ -9,6 +9,34 @@ import (
 	"time"
 )
 
+func TestMetricDisplayPrecision(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, registry, want string
+	}{
+		{"float tail", `{"state":"24.700001"}`, `{}`, "24.7 °C"},
+		{"configured zero wins", `{"state":"24.7"}`, `{"display_precision":0,"suggested_display_precision":3}`, "25 °C"},
+		{"suggested precision", `{"state":"24.7"}`, `{"suggested_display_precision":3}`, "24.700 °C"},
+		{"negative midpoint", `{"state":"-24.5"}`, `{"display_precision":0}`, "-25 °C"},
+		{"state precision", `{"state":"-24.700001","attributes":{"display_precision":1}}`, `{}`, "-24.7 °C"},
+		{"bad metadata", `{"state":"24.700001","attributes":{"display_precision":"invalid"}}`, `{"display_precision":101}`, "24.7 °C"},
+		{"unavailable", `{"state":"unavailable"}`, `{"display_precision":1}`, noData},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var state haState
+			if err := json.Unmarshal([]byte(tc.state), &state); err != nil {
+				t.Fatal(err)
+			}
+			var registry sensorDisplayOptions
+			if err := json.Unmarshal([]byte(tc.registry), &registry); err != nil {
+				t.Fatal(err)
+			}
+			if got := metricValue(metric{Unit: "°C"}, state, registry); got != tc.want {
+				t.Fatalf("metric value = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestViewAndSnapshotStayWithinProtocolBudget(t *testing.T) {
 	c := config{
 		devices: make(map[string]entity),

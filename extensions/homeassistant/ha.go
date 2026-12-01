@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,12 +87,36 @@ func (h *haClient) request(ctx context.Context, method, path string, body, resul
 }
 
 type haState struct {
-	ID      string    `json:"entity_id"`
-	Value   string    `json:"state"`
-	Updated time.Time `json:"last_updated"`
-	Context struct {
+	ID         string               `json:"entity_id"`
+	Value      string               `json:"state"`
+	Updated    time.Time            `json:"last_updated"`
+	Attributes sensorDisplayOptions `json:"attributes,omitzero"`
+	Context    struct {
 		ID string `json:"id"`
 	} `json:"context"`
+}
+
+type displayPrecision int
+
+func (p *displayPrecision) UnmarshalJSON(raw []byte) error {
+	digits, err := strconv.Atoi(string(raw))
+	if err != nil || digits < 0 || digits > 100 {
+		*p = -1
+	} else {
+		*p = displayPrecision(digits)
+	}
+	return nil
+}
+
+type sensorDisplayOptions struct {
+	Display   *displayPrecision `json:"display_precision,omitempty"`
+	Suggested *displayPrecision `json:"suggested_display_precision,omitempty"`
+}
+
+type registryEntry struct {
+	Options struct {
+		Sensor sensorDisplayOptions `json:"sensor"`
+	} `json:"options"`
 }
 
 func (h *haClient) state(ctx context.Context, id string) (haState, error) {
@@ -121,9 +146,10 @@ func (h *haClient) apply(ctx context.Context, effects []effect, isScene bool) er
 }
 
 type wsFrame struct {
-	ID      int    `json:"id"`
-	Type    string `json:"type"`
-	Success bool   `json:"success"`
+	ID      int             `json:"id"`
+	Type    string          `json:"type"`
+	Success bool            `json:"success"`
+	Result  json.RawMessage `json:"result,omitempty"`
 	Event   struct {
 		Type  string    `json:"event_type"`
 		Fired time.Time `json:"time_fired"`
@@ -134,7 +160,10 @@ type wsFrame struct {
 	} `json:"event"`
 }
 
-const stateSubscription = 1
+const (
+	stateSubscription     = 1
+	sensorRegistryRequest = 2
+)
 
 func (h *haClient) subscribe(ctx context.Context) (*websocket.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
