@@ -97,6 +97,54 @@ func managerCall(t *testing.T, m *botManager, method string, params any) (any, *
 	return m.handle(context.Background(), method, raw)
 }
 
+func TestBotProfileUpdateValidation(t *testing.T) {
+	single := startBotManager(t, &fixtureHost{}, &fixturePlatform{}, t.TempDir(), false)
+	defer single.close()
+	multi := startBotManager(t, &fixtureHost{}, &fixturePlatform{}, t.TempDir(), true)
+	defer multi.close()
+	// A retiring slot can still be found before it is deleted from the registry.
+	multi.mu.Lock()
+	multi.bots["removed"] = &managedBot{removed: true}
+	multi.mu.Unlock()
+
+	oversized, err := json.Marshal(botProfileUpdate{Avatar: make([]byte, maxProfileAvatarBytes+1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		badParams      = "无效的请求参数"
+		noContribution = "未知扩展接入项"
+		missingTarget  = "该机器人已移除或未完成接入"
+	)
+	for _, tc := range []struct {
+		name, raw, code, message string
+		manager                  *botManager
+	}{
+		{"single/bad contribution before bad avatar", `{"contribution":"wrong","avatar":"?"}`, "no_contribution", noContribution, single},
+		{"multi/bad contribution before bad avatar", `{"contribution":"wrong","avatar":"?"}`, "no_contribution", noContribution, multi},
+		{"multi/invalid bot ID before bad avatar", `{"bot_id":"bad/route","avatar":"?"}`, "invalid_params", "无效的机器人标识", multi},
+		{"multi/missing bot before bad avatar", `{"avatar":"?","bot_id":"missing"}`, "not_signed_in", missingTarget, multi},
+		{"multi/removed bot before bad avatar", `{"avatar":"?","bot_id":"removed"}`, "not_signed_in", missingTarget, multi},
+		{"multi/non-string bot ID and bad avatar", `{"avatar":"?","bot_id":3}`, "invalid_params", badParams, multi},
+		{"single/ignores bot ID", `{"name":"name","bot_id":3}`, "not_signed_in", "请先登录飞书机器人", single},
+		{"multi/omitted bot ID uses default", `{"name":"name"}`, "not_signed_in", "请先登录飞书机器人", multi},
+		{"multi/invalid base64", `{"avatar":"?"}`, "invalid_params", badParams, multi},
+		{"multi/invalid image", `{"avatar":"AA=="}`, "invalid_params", "请选择宽高均大于 240 像素的 PNG 或 JPEG 图片", multi},
+		{"single/invalid base64", `{"avatar":"?"}`, "invalid_params", badParams, single},
+		{"single/null params", `null`, "invalid_params", "请填写机器人名称或选择头像", single},
+		{"multi/malformed JSON", `{`, "invalid_params", badParams, multi},
+		{"multi/missing fields", `{}`, "invalid_params", "请填写机器人名称或选择头像", multi},
+		{"multi/oversized avatar", string(oversized), "invalid_params", "头像不能超过 2 MiB", multi},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.manager.handle(context.Background(), "connector.bot_profile.update", json.RawMessage(tc.raw))
+			if err == nil || err.Code != tc.code || err.Message != tc.message {
+				t.Fatalf("got %#v, want %s: %s", err, tc.code, tc.message)
+			}
+		})
+	}
+}
+
 func managedFixturePair(t *testing.T, m *botManager, id, app, owner, chat string, config *botConfig) *session {
 	t.Helper()
 	got, err := managerCall(t, m, "connector.login.step", loginParams{BotID: id, Config: config})
