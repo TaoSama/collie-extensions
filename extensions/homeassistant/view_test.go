@@ -17,8 +17,13 @@ func TestMetricDisplayPrecision(t *testing.T) {
 		{"configured zero wins", `{"state":"24.7"}`, `{"display_precision":0,"suggested_display_precision":3}`, "25 °C"},
 		{"suggested precision", `{"state":"24.7"}`, `{"suggested_display_precision":3}`, "24.700 °C"},
 		{"negative midpoint", `{"state":"-24.5"}`, `{"display_precision":0}`, "-25 °C"},
+		{"default negative zero", `{"state":"-0.001"}`, `{}`, "0 °C"},
+		{"fixed negative zero", `{"state":"-0.04"}`, `{"display_precision":1}`, "0.0 °C"},
+		{"negative zero state", `{"state":"-0"}`, `{}`, "0 °C"},
+		{"large negative value", `{"state":"-1e15"}`, `{"display_precision":2}`, "-1e+15 °C"},
+		{"maximum precision", `{"state":"24.7"}`, `{"display_precision":12}`, "24.700000000000 °C"},
 		{"state precision", `{"state":"-24.700001","attributes":{"display_precision":1}}`, `{}`, "-24.7 °C"},
-		{"bad metadata", `{"state":"24.700001","attributes":{"display_precision":"invalid"}}`, `{"display_precision":101}`, "24.7 °C"},
+		{"bad metadata", `{"state":"24.700001","attributes":{"display_precision":"invalid"}}`, `{"display_precision":13}`, "24.7 °C"},
 		{"unavailable", `{"state":"unavailable"}`, `{"display_precision":1}`, noData},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,8 +63,10 @@ func TestViewAndSnapshotStayWithinProtocolBudget(t *testing.T) {
 	t.Cleanup(s.close)
 	s.status = wsReady
 	now := time.Now().UTC()
+	precision := displayPrecision(1)
 	for _, m := range c.metrics {
-		s.states[m.ID] = haState{ID: m.ID, Value: "1e200", Updated: now}
+		s.states[m.ID] = haState{ID: m.ID, Value: "1e200", Updated: now,
+			Attributes: sensorDisplayOptions{Display: &precision}}
 		for i := range maxTrend {
 			s.trends[m.ID] = append(s.trends[m.ID], math.MaxFloat64-float64(i)*1e299)
 		}

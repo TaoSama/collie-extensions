@@ -34,6 +34,7 @@ type fixtureHA struct {
 	failWrite   bool
 	blockWrites bool
 	noWS        bool
+	registry    json.RawMessage
 	next        chan *fixtureStream
 }
 
@@ -44,6 +45,7 @@ type fixtureStream struct {
 
 func newFixtureHA(t *testing.T) *fixtureHA {
 	f := &fixtureHA{t: t, states: make(map[string]haState), next: make(chan *fixtureStream, 8)}
+	f.registry = json.RawMessage(`{"sensor.example_energy":{"options":{"sensor":{"display_precision":1,"suggested_display_precision":3}}}}`)
 	f.set(fixtureLight, "off")
 	f.set(fixtureSwitch, "on")
 	f.set(fixtureSensor, "12")
@@ -200,8 +202,11 @@ func (f *fixtureHA) serveWS(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("invalid sensor registry request: %+v", request)
 		return
 	}
-	if err := wsjson.Write(ctx, conn, wsFrame{ID: request.ID, Type: "result", Success: true,
-		Result: json.RawMessage(`{"sensor.example_energy":{"options":{"sensor":{"display_precision":1,"suggested_display_precision":3}}}}`),
+	f.mu.Lock()
+	registry := f.registry
+	f.mu.Unlock()
+	if err := wsjson.Write(ctx, conn, wsFrame{ID: request.ID, Type: "result", Success: registry != nil,
+		Result: registry,
 	}); err != nil {
 		return
 	}
@@ -428,13 +433,25 @@ func TestWebSocketAllowlistReconnectAndSnapshots(t *testing.T) {
 		return s.render().Status == restReady && readHas(s, "agent", "开启")
 	})
 	f.mu.Lock()
+	f.registry = json.RawMessage(`{
+		"sensor.example_energy":{"options":{"sensor":{"display_precision":2}}},
+		"sensor.example_private":null,
+		"sensor.unlisted":{"options":{"sensor":{"display_precision":3}}}
+	}`)
 	f.noWS = false
 	f.mu.Unlock()
 	f.set(fixtureSensor, "16")
 	stream = f.stream(t)
 	waitUntil(t, func() bool {
-		return s.render().Status == wsReady && readHas(s, "snapshot", "16.0 kWh")
+		return s.render().Status == wsReady && readHas(s, "snapshot", "16.00 kWh")
 	})
+	s.mu.RLock()
+	_, unlisted := s.sensorRegistry["sensor.unlisted"]
+	privateOptions := s.sensorRegistry[fixturePrivate].Options.Sensor
+	s.mu.RUnlock()
+	if unlisted || privateOptions.Display != nil || privateOptions.Suggested != nil {
+		t.Fatal("unexpected precision from null or unlisted registry entry")
+	}
 	stream.send(fixtureSensor, nil)
 	waitUntil(t, func() bool { body, err := s.read("snapshot"); return err == nil && body.Markdown == "" })
 	f.mu.Lock()
@@ -442,6 +459,22 @@ func TestWebSocketAllowlistReconnectAndSnapshots(t *testing.T) {
 	if slices.Contains(f.requests, "GET /api/states") || slices.Contains(f.requests, "GET /api/states/sensor.unlisted") {
 		t.Fatalf("non-whitelist fetch: %v", f.requests)
 	}
+}
+
+func TestWebSocketContinuesAfterRegistryRejection(t *testing.T) {
+	f := newFixtureHA(t)
+	f.mu.Lock()
+	f.registry = nil
+	f.mu.Unlock()
+	a := fixtureApp(t, new(fixtureHost), f.url)
+	authorizeFixture(t, a)
+	stream := f.stream(t)
+	sample := f.set(fixtureSensor, "24.700001")
+	stream.send(fixtureSensor, &sample)
+	s := a.session.Load()
+	waitUntil(t, func() bool {
+		return s.render().Status == wsReady && readHas(s, "snapshot", "24.7 kWh")
+	})
 }
 
 func readHas(s *session, purpose, text string) bool {

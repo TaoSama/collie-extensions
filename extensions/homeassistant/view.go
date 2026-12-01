@@ -163,7 +163,10 @@ func operationLabel(state string) string {
 	return "关闭"
 }
 
-const defaultFractionDigits = 2
+const (
+	defaultFractionDigits = 2
+	fixedPointLimit       = 1e15
+)
 
 func metricValue(m metric, state haState, registry sensorDisplayOptions) string {
 	value, ok := metricNumber(state.Value)
@@ -182,6 +185,9 @@ func metricValue(m metric, state haState, registry sensorDisplayOptions) string 
 	if !precisionFound && math.Trunc(value) != value {
 		out = strings.TrimRight(strings.TrimRight(formatMetricNumber(value, defaultFractionDigits), "0"), ".")
 	}
+	if strings.Trim(out, "-0.") == "" {
+		out = strings.TrimPrefix(out, "-")
+	}
 	if m.Unit != "" {
 		out += " " + m.Unit
 	}
@@ -189,6 +195,9 @@ func metricValue(m metric, state haState, registry sensorDisplayOptions) string 
 }
 
 func formatMetricNumber(value float64, digits int) string {
+	if math.Abs(value) >= fixedPointLimit {
+		return strconv.FormatFloat(value, 'g', -1, 64)
+	}
 	scale := math.Pow10(digits)
 	scaled := value * scale
 	// Round decimal midpoints away from zero, like the display formatter.

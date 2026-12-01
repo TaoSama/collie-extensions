@@ -98,9 +98,11 @@ type haState struct {
 
 type displayPrecision int
 
+const maxDisplayPrecision = 12
+
 func (p *displayPrecision) UnmarshalJSON(raw []byte) error {
 	digits, err := strconv.Atoi(string(raw))
-	if err != nil || digits < 0 || digits > 100 {
+	if err != nil || digits < 0 || digits > maxDisplayPrecision {
 		*p = -1
 	} else {
 		*p = displayPrecision(digits)
