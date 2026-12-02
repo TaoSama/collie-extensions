@@ -16,7 +16,8 @@ import (
 )
 
 const (
-	githubSyncEvery = 5 * time.Minute
+	githubSyncEvery   = 5 * time.Minute
+	githubSyncTimeout = 2 * time.Minute
 )
 
 type githubDone struct {
@@ -33,21 +34,29 @@ type githubSnapshot struct {
 }
 
 type githubInbox struct {
-	hooks     *githubHooks
-	rate      githubRateLimit
-	path      string
-	settings  githubOptions
-	client    func(context.Context) (*githubClient, error)
-	mu        sync.Mutex
-	snapshot  githubSnapshot
-	attempted time.Time
-	problem   string
-	unlinked  bool
-	syncing   bool
+	hooks       *githubHooks
+	hookWake    chan struct{}
+	rate        githubRateLimit
+	path        string
+	settings    githubOptions
+	client      func(context.Context) (*githubClient, error)
+	mu          sync.Mutex
+	snapshot    githubSnapshot
+	attempted   time.Time
+	problem     error
+	unlinked    bool
+	syncing     bool
+	hookAccount string
+	hookRefresh bool
+	hookLogin   string
+	hookProblem error
 }
 
 func newGitHubInbox(dir string, settings githubOptions) (*githubInbox, error) {
-	g := &githubInbox{path: filepath.Join(dir, "inbox.json"), settings: settings, client: hubGitHubClient}
+	g := &githubInbox{
+		path: filepath.Join(dir, "inbox.json"), settings: settings, client: hubGitHubClient,
+		hookWake: make(chan struct{}, 1),
+	}
 	raw, err := os.ReadFile(g.path)
 	switch {
 	case err == nil:
@@ -112,20 +121,16 @@ func (g *githubInbox) sync(parent context.Context) (err error) {
 	g.syncing = true
 	previous := g.snapshot
 	g.mu.Unlock()
-	var warning error
 	defer func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.syncing = false
 		g.attempted = time.Now().UTC()
 		g.unlinked = errors.Is(err, errGitHubLogin) || errors.Is(err, githubHTTPError(http.StatusUnauthorized))
-		g.problem = ""
-		if problem := errors.Join(err, warning); problem != nil {
-			g.problem = problem.Error()
-		}
+		g.problem = err
 	}()
 
-	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, githubSyncTimeout)
 	defer cancel()
 	client, err := g.connect(ctx)
 	if err != nil {
@@ -135,9 +140,7 @@ func (g *githubInbox) sync(parent context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if g.hooks != nil {
-		warning = g.hooks.sync(ctx, client, user.Login, g.settings)
-	}
+	g.observeHookAccount(user.Login)
 	if !strings.EqualFold(user.Login, previous.Login) {
 		previous = githubSnapshot{}
 	}
@@ -247,7 +250,14 @@ func (g *githubInbox) view() githubInboxView {
 	defer g.mu.Unlock()
 	v := githubInboxView{
 		On: true, Login: g.snapshot.Login, Source: g.snapshot.Source,
-		Error: g.problem, Unlinked: g.unlinked, Syncing: g.syncing, Settings: opts,
+		Unlinked: g.unlinked, Syncing: g.syncing, Settings: opts,
+	}
+	problem := g.problem
+	if !g.unlinked && (g.hookAccount == "" || g.hookLogin == "" || strings.EqualFold(g.hookAccount, g.hookLogin)) {
+		problem = errors.Join(problem, g.hookProblem)
+	}
+	if problem != nil {
+		v.Error = problem.Error()
 	}
 	if !g.snapshot.At.IsZero() {
 		at := g.snapshot.At

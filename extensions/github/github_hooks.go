@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -17,6 +18,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+)
+
+const (
+	githubHookSyncEvery  = time.Hour
+	githubHookRetryEvery = 5 * time.Minute
 )
 
 var managedHookPath = regexp.MustCompile(`^/hooks/managed/github/[a-f0-9]{24}$`)
@@ -91,13 +97,88 @@ func (h *githubHooks) lock(ctx context.Context) error {
 	}
 }
 
-func (h *githubHooks) sync(ctx context.Context, client *githubClient, login string, settings githubOptions) error {
-	if err := h.lock(ctx); err != nil {
+func (g *githubInbox) observeHookAccount(login string) {
+	if g.hooks == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.unlinked && strings.EqualFold(g.hookAccount, login) {
+		return
+	}
+	g.hookAccount = login
+	g.hookRefresh = g.hookRefresh || g.unlinked
+	select {
+	case g.hookWake <- struct{}{}:
+	default:
+	}
+}
+
+func (g *githubInbox) runHooks(ctx context.Context, every, retry time.Duration) {
+	next := time.NewTimer(0)
+	defer next.Stop()
+	for {
+		woken := false
+		select {
+		case <-ctx.Done():
+			return
+		case <-next.C:
+		case <-g.hookWake:
+			woken = true
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		g.mu.Lock()
+		skip := woken && !g.hookRefresh && strings.EqualFold(g.hookAccount, g.hookLogin)
+		g.hookRefresh = false
+		g.mu.Unlock()
+		if skip {
+			continue
+		}
+		delay := every
+		if g.syncHooks(ctx) != nil {
+			delay = retry
+		}
+		next.Reset(delay)
+	}
+}
+
+func (g *githubInbox) syncHooks(parent context.Context) (failure error) {
+	var login string
+	var warning error
+	defer func() {
+		problem := errors.Join(warning, failure)
+		if failure != nil && login == "" {
+			problem = fmt.Errorf("GitHub webhook 对账：%w", failure)
+		}
+		g.mu.Lock()
+		g.hookLogin, g.hookProblem = login, problem
+		g.mu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(parent, githubSyncTimeout)
+	defer cancel()
+	client, err := g.connect(ctx)
+	if err != nil {
 		return err
+	}
+	user, err := githubAccount(ctx, client)
+	if err != nil {
+		return err
+	}
+	login = user.Login
+	warning, failure = g.hooks.sync(ctx, client, login, g.settings)
+	return failure
+}
+
+// sync returns configuration warnings separately from failures that need an early retry.
+func (h *githubHooks) sync(ctx context.Context, client *githubClient, login string, settings githubOptions) (warning, failure error) {
+	if err := h.lock(ctx); err != nil {
+		return nil, err
 	}
 	defer func() { <-h.gate }()
 	if h.stopped {
-		return nil
+		return nil, nil
 	}
 	var events []string
 	if settings.NewIssues {
@@ -107,7 +188,6 @@ func (h *githubHooks) sync(ctx context.Context, client *githubClient, login stri
 		events = append(events, "pull_request")
 	}
 	desired := make(map[string]bool)
-	var warning error
 	if len(events) > 0 {
 		for _, repo := range githubRepoPatterns(settings.Repos) {
 			if explicitGitHubRepo(repo) {
@@ -125,10 +205,10 @@ func (h *githubHooks) sync(ctx context.Context, client *githubClient, login stri
 		problem = errors.Join(problem, fmt.Errorf("删除 %s 的 webhook：%s", failed.Repo, failed.Reason))
 	}
 	if len(desired) == 0 {
-		return errors.Join(warning, problem)
+		return warning, problem
 	}
 	if h.endpoint == nil {
-		return errors.Join(warning, problem, errors.New("请升级 Collie Hub 以启用 GitHub 仓库 webhook"))
+		return errors.Join(warning, errors.New("请升级 Collie Hub 以启用 GitHub 仓库 webhook")), problem
 	}
 	inventory := slices.AppendSeq(slices.Collect(maps.Keys(desired)), maps.Keys(h.records))
 	slices.Sort(inventory)
@@ -136,7 +216,12 @@ func (h *githubHooks) sync(ctx context.Context, client *githubClient, login stri
 	if settings.Review {
 		teams, err := githubList[struct{ ID int64 }](ctx, client, "/user/teams?per_page=100")
 		if err != nil {
-			warning = errors.Join(warning, fmt.Errorf("部分团队评审可能漏收，请检查 gh 的 read:org 授权：%w", err))
+			teamProblem := fmt.Errorf("部分团队评审可能漏收，请检查 gh 的 read:org 授权：%w", err)
+			if errors.Is(err, githubHTTPError(http.StatusForbidden)) {
+				warning = errors.Join(warning, teamProblem)
+			} else {
+				problem = errors.Join(problem, teamProblem)
+			}
 		}
 		for _, team := range teams {
 			identity.TeamIDs = append(identity.TeamIDs, team.ID)
@@ -144,14 +229,14 @@ func (h *githubHooks) sync(ctx context.Context, client *githubClient, login stri
 	}
 	endpoint, err := h.endpoint(ctx, identity)
 	if err != nil {
-		return errors.Join(warning, problem, err)
+		return warning, errors.Join(problem, err)
 	}
 	for repo := range desired {
 		if err := h.reconcileRepo(ctx, repo, endpoint, events); err != nil {
 			problem = errors.Join(problem, fmt.Errorf("%s 的 webhook：%w", repo, err))
 		}
 	}
-	return errors.Join(warning, problem)
+	return warning, problem
 }
 
 func (h *githubHooks) cleanup(ctx context.Context) (githubCleanupResult, error) {

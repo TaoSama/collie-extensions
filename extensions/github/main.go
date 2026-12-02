@@ -114,8 +114,10 @@ func serve(input io.Reader, output io.Writer) error {
 			if err := write(frame{ID: request.ID, Result: map[string]any{"protocol": protocol, "id": extensionID, "version": version}}); err != nil {
 				return err
 			}
-			workers.Add(1)
+			workers.Add(2)
 			go func() { defer workers.Done(); inbox.run(ctx) }()
+			// The host restarts the extension when its program settings change.
+			go func() { defer workers.Done(); inbox.runHooks(ctx, githubHookSyncEvery, githubHookRetryEvery) }()
 			continue
 		}
 		if inbox == nil {
