@@ -117,6 +117,64 @@ func TestRegistrationBindsOnlyAfterPrivateChatProof(t *testing.T) {
 	}
 }
 
+func TestRegistrationPollRetriesAndPreservesAppIDOnFallback(t *testing.T) {
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body string
+		switch polls.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			body = `{}`
+		case 2:
+			body = `{"client_id":"cli_created"}`
+		case 3:
+			body = `{"client_id":"cli_created","client_secret":" "}`
+		default:
+			t.Error("unexpected registration poll")
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		if _, err := fmt.Fprint(w, body); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+
+	b := fixtureBot(t, t.TempDir(), "", nil, &fixtureHost{}, &fixturePlatform{})
+	defer b.close()
+	b.registrar = appRegistrar{server.URL, server.Client()}
+	start, err := b.login(context.Background(), loginParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := b.pairing
+	b.mu.Lock()
+	p.registration = &registration{deviceCode: "fixture", interval: maxPollSeconds - 1}
+	b.mu.Unlock()
+
+	poll := func() loginStep {
+		t.Helper()
+		p.registration.nextPoll = time.Time{}
+		step, err := b.login(context.Background(), loginParams{Step: start.Step})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return step
+	}
+
+	step := poll()
+	if step.Kind != "qr" || step.Interval != maxPollSeconds || !strings.Contains(step.Error, "稍后自动重试") {
+		t.Fatalf("transient platform failure did not schedule a retry: %+v", step)
+	}
+	step = poll()
+	if step.Kind != "qr" || step.Error != "" || step.RegistrationComplete || p.appID != "cli_created" {
+		t.Fatalf("partial registration did not retain the issued App ID: %+v", step)
+	}
+	step = poll()
+	if step.Kind != "secret" || step.Label != "App Secret" || !strings.Contains(step.Error, "应用凭证无效") || p.registration != nil {
+		t.Fatalf("invalid credentials did not return to manual pairing: %+v", step)
+	}
+}
+
 func TestDeniedRegistrationOffersManualLogin(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)

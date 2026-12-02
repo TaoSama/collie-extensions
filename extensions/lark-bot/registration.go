@@ -187,6 +187,56 @@ func (p *pairing) registrationPrompt(message string) loginStep {
 	}
 }
 
+type registrationPollResult struct {
+	appID    string
+	secret   string
+	creator  string
+	backoff  int
+	retry    string
+	fallback string
+}
+
+func (r appRegistrar) poll(ctx context.Context, deviceCode string) registrationPollResult {
+	data, err := r.exchange(ctx, url.Values{"action": {"poll"}, "device_code": {deviceCode}})
+	// A malformed response may echo the submitted device code in error.
+	if data.Error == deviceCode {
+		data.Error = "invalid_error_code"
+	}
+	if err != nil {
+		logRegistrationFailure("poll", data, err)
+		return registrationPollResult{backoff: 1, retry: "暂时无法查询创建结果，稍后自动重试"}
+	}
+	switch {
+	case data.UserInfo.Brand != "" && data.UserInfo.Brand != "feishu":
+		return registrationPollResult{fallback: "请使用飞书账号创建"}
+	case data.Error == "slow_down":
+		return registrationPollResult{backoff: 5}
+	case data.Error == "authorization_pending":
+		return registrationPollResult{}
+	case data.Error == "expired_token" || data.Error == "invalid_grant":
+		return registrationPollResult{fallback: "二维码已过期"}
+	case data.Error == "access_denied":
+		return registrationPollResult{fallback: "已取消创建"}
+	case data.Error != "":
+		logRegistrationFailure("poll", data, nil)
+		return registrationPollResult{fallback: "飞书未能创建应用"}
+	}
+	var result registrationPollResult
+	if appIDPattern.MatchString(data.AppID) {
+		result.appID = data.AppID
+	}
+	if data.AppID == "" || data.Secret == "" {
+		return result
+	}
+	if result.appID == "" || strings.TrimSpace(data.Secret) == "" || len(data.Secret) > 512 {
+		logRegistrationFailure("poll", data, errors.New("invalid application credentials"))
+		result.fallback = "飞书返回的应用凭证无效"
+		return result
+	}
+	result.secret, result.creator = data.Secret, data.UserInfo.OpenID
+	return result
+}
+
 // login holds control across each transition. Device codes and credentials stay
 // in memory until the existing private-chat proof saves the binding.
 func (b *bot) pollRegistration(ctx context.Context, p *pairing) (loginStep, *rpcError) {
@@ -204,45 +254,20 @@ func (b *bot) pollRegistration(ctx context.Context, p *pairing) (loginStep, *rpc
 		r.nextPoll = time.Now().Add(time.Duration(nextInterval) * time.Second)
 	}()
 	if r.secret == "" {
-		data, err := b.registrar.exchange(ctx, url.Values{"action": {"poll"}, "device_code": {r.deviceCode}})
-		// A malformed response may echo the submitted device code in error.
-		if data.Error == r.deviceCode {
-			data.Error = "invalid_error_code"
-		}
-		if err != nil {
-			logRegistrationFailure("poll", data, err)
-			r.interval = min(r.interval+1, maxPollSeconds)
-			return p.registrationPrompt("暂时无法查询创建结果，稍后自动重试"), nil
-		}
-		switch {
-		case data.UserInfo.Brand != "" && data.UserInfo.Brand != "feishu":
-			return b.registrationFallback(p, "请使用飞书账号创建"), nil
-		case data.Error == "slow_down":
-			r.interval = min(r.interval+5, maxPollSeconds)
-			return p.registrationPrompt(""), nil
-		case data.Error == "authorization_pending":
-			return p.registrationPrompt(""), nil
-		case data.Error == "expired_token" || data.Error == "invalid_grant":
-			return b.registrationFallback(p, "二维码已过期"), nil
-		case data.Error == "access_denied":
-			return b.registrationFallback(p, "已取消创建"), nil
-		case data.Error != "":
-			logRegistrationFailure("poll", data, nil)
-			return b.registrationFallback(p, "飞书未能创建应用"), nil
-		}
-		if appIDPattern.MatchString(data.AppID) {
+		result := b.registrar.poll(ctx, r.deviceCode)
+		if result.appID != "" {
 			b.mu.Lock()
-			p.appID = data.AppID
+			p.appID = result.appID
 			b.mu.Unlock()
 		}
-		if data.AppID == "" || data.Secret == "" {
-			return p.registrationPrompt(""), nil
+		if result.fallback != "" {
+			return b.registrationFallback(p, result.fallback), nil
 		}
-		if !appIDPattern.MatchString(data.AppID) || strings.TrimSpace(data.Secret) == "" || len(data.Secret) > 512 {
-			logRegistrationFailure("poll", data, errors.New("invalid application credentials"))
-			return b.registrationFallback(p, "飞书返回的应用凭证无效"), nil
+		if result.secret == "" {
+			r.interval = min(r.interval+result.backoff, maxPollSeconds)
+			return p.registrationPrompt(result.retry), nil
 		}
-		r.secret, r.creator = data.Secret, data.UserInfo.OpenID
+		r.secret, r.creator = result.secret, result.creator
 		if r.hostedAvatar {
 			// Release the public link before waiting on bot identity or binding.
 			r.url = ""
