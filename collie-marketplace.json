@@ -3,35 +3,35 @@
   "extensions": [
     {
       "id": "github",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "name": "GitHub",
       "description": "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态，发表评论或发给 Collie。",
       "package": {
-        "url": "release:github-v0.1.2/github-0.1.2.tar.gz",
-        "sha256": "e24e3e76b8dbc7d05026062c88e3028768ee426d1a6b37d470cd88781c1edf2f",
-        "size": 5228222
+        "url": "release:github-v0.1.3/github-0.1.3.tar.gz",
+        "sha256": "013b854fe2e2216c62f1c13a3e787e2994c84fae386a63ad6ae4bcbf8dc5f47e",
+        "size": 5237494
       }
     },
     {
       "id": "homeassistant",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "name": "Home Assistant",
       "description": "在工作台查看白名单设备和能耗指标，确认后控制获准的灯光和开关。",
       "package": {
-        "url": "release:homeassistant-v0.1.1/homeassistant-0.1.1.tar.gz",
-        "sha256": "93b938d5c1f57535cb4820b180db3de69a4e2f8fba7f107e75cfbc56e2383980",
-        "size": 5252321
+        "url": "release:homeassistant-v0.1.2/homeassistant-0.1.2.tar.gz",
+        "sha256": "eda104a0caa573b055f9519079b137c5cb244bda480b1c7fe6eae6d0968a5e50",
+        "size": 5253935
       }
     },
     {
       "id": "lark-bot",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "name": "飞书机器人",
       "description": "将飞书自建应用机器人接入 Collie，支持私聊、群提及、回复与私聊确认卡。",
       "package": {
-        "url": "release:lark-bot-v0.1.7/lark-bot-0.1.7.tar.gz",
-        "sha256": "203d56e641d8429548f28f54c0de61bf70595d3bf4bd0f1e81dbfba1ff584fd0",
-        "size": 6469277
+        "url": "release:lark-bot-v0.1.8/lark-bot-0.1.8.tar.gz",
+        "sha256": "1095d9de23ebc5abdfcd70267cca13e9e2b6253e8ee3fa771618bee0642b4a4b",
+        "size": 6475981
       }
     }
   ]
