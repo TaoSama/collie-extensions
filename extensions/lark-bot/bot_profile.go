@@ -25,6 +25,36 @@ type botProfileUpdate struct {
 	Avatar []byte `json:"avatar"`
 }
 
+func decodeBotRequest(raw json.RawMessage, method string, multi bool) (target botTarget, update botProfileUpdate, profileErr, routeErr *rpcError) {
+	if method == "connector.bot_profile.update" {
+		if multi {
+			profile := struct {
+				*botTarget
+				*botProfileUpdate
+			}{&target, &update}
+			profileErr = decodeParams(raw, &profile)
+		} else {
+			profile := struct {
+				*contribution
+				*botProfileUpdate
+			}{&target.contribution, &update}
+			profileErr = decodeParams(raw, &profile)
+		}
+		if profileErr == nil {
+			return target, update, nil, nil
+		}
+	}
+
+	// Resolve route errors first when the combined profile decode fails.
+	target = botTarget{}
+	if multi {
+		routeErr = decodeParams(raw, &target)
+	} else {
+		routeErr = decodeParams(raw, &target.contribution)
+	}
+	return target, botProfileUpdate{}, profileErr, routeErr
+}
+
 type botProfileEditor interface {
 	updateProfile(context.Context, botProfileUpdate) *rpcError
 }

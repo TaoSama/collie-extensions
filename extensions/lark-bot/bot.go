@@ -150,26 +150,11 @@ func (b *bot) handle(ctx context.Context, method string, raw json.RawMessage) (a
 	if method == "ping" {
 		return struct{}{}, nil
 	}
-	var c contribution
-	var update botProfileUpdate
-	var profileErr *rpcError
-	if method == "connector.bot_profile.update" {
-		var profile struct {
-			contribution
-			botProfileUpdate
-		}
-		profileErr = decodeParams(raw, &profile)
-		if profileErr == nil {
-			c, update = profile.contribution, profile.botProfileUpdate
-		}
+	target, update, profileErr, routeErr := decodeBotRequest(raw, method, false)
+	if routeErr != nil {
+		return nil, routeErr
 	}
-	// Keep contribution errors ahead of malformed profile fields.
-	if method != "connector.bot_profile.update" || profileErr != nil {
-		if err := decodeParams(raw, &c); err != nil {
-			return nil, err
-		}
-	}
-	if c.Contribution != "" && c.Contribution != extensionID {
+	if target.Contribution != "" && target.Contribution != extensionID {
 		return nil, failure("no_contribution", "未知扩展接入项")
 	}
 	switch method {
