@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,11 +15,26 @@ import (
 
 const (
 	extensionID = "lark-bot"
-	version     = "0.1.7"
 	capDecision = "decision_respond"
 	capMultiBot = "multi_bot"
 	maxFrame    = 64 << 20
 )
+
+//go:embed collie-extension.json
+var manifestJSON []byte
+
+var version = func() string {
+	var manifest struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(manifestJSON, &manifest); err != nil {
+		panic(fmt.Errorf("decode embedded extension manifest: %w", err))
+	}
+	if manifest.Version == "" {
+		panic("embedded extension manifest has no version")
+	}
+	return manifest.Version
+}()
 
 type rpcError struct {
 	Message string `json:"message"`

@@ -3,7 +3,9 @@ package main
 import (
 	"bufio"
 	"context"
+	_ "embed"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strconv"
 	"sync"
@@ -13,10 +15,25 @@ import (
 const (
 	protocolVersion = 1
 	extensionID     = "homeassistant"
-	version         = "0.1.1"
 	maxFrame        = 1 << 20
 	rpcTimeout      = 12 * time.Second
 )
+
+//go:embed collie-extension.json
+var manifestJSON []byte
+
+var version = func() string {
+	var manifest struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(manifestJSON, &manifest); err != nil {
+		panic(fmt.Errorf("decode embedded extension manifest: %w", err))
+	}
+	if manifest.Version == "" {
+		panic("embedded extension manifest has no version")
+	}
+	return manifest.Version
+}()
 
 type rpcError struct {
 	Code    string `json:"code"`

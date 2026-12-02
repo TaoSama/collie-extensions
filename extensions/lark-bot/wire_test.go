@@ -5,11 +5,26 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
 	"testing"
 	"time"
 )
 
 func TestNDJSONHandshakeAndNestedSecretsRPC(t *testing.T) {
+	manifestJSON, err := os.ReadFile("collie-extension.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(manifestJSON, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Version == "" {
+		t.Fatal("manifest has no version")
+	}
+
 	hostSide, program := net.Pipe()
 	deadline := time.Now().Add(5 * time.Second)
 	if err := hostSide.SetDeadline(deadline); err != nil {
@@ -72,7 +87,7 @@ func TestNDJSONHandshakeAndNestedSecretsRPC(t *testing.T) {
 	params, err := json.Marshal(map[string]any{
 		"protocol":  1,
 		"hub":       map[string]any{"name": "collie", "version": "fixture", "capabilities": []string{capDecision}},
-		"extension": map[string]any{"id": extensionID, "version": version, "data_dir": t.TempDir()},
+		"extension": map[string]any{"id": extensionID, "version": "host-fixture", "data_dir": t.TempDir()},
 		"config":    map[string]string{"app_id": "cli_fixture"},
 	})
 	if err != nil {
@@ -84,7 +99,7 @@ func TestNDJSONHandshakeAndNestedSecretsRPC(t *testing.T) {
 		raw, f := read()
 		switch f.ID {
 		case "h3":
-			if raw != "{\"id\":\"h3\",\"result\":{\"protocol\":1,\"id\":\"lark-bot\",\"version\":\""+version+"\"}}\n" {
+			if raw != "{\"id\":\"h3\",\"result\":{\"protocol\":1,\"id\":\"lark-bot\",\"version\":\""+manifest.Version+"\"}}\n" {
 				t.Fatalf("unexpected initialize result: %s", raw)
 			}
 		case "p1":
