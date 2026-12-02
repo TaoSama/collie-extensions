@@ -95,7 +95,7 @@ func TestGitHubHookReconciliation(t *testing.T) {
 		}
 		return h
 	}
-	settings := githubOptions{Repos: "Org/Repo, org/repo, org/*", Review: true, NewIssues: true}
+	settings := githubSettings(map[string]any{"repos": "Org/Repo, org/repo, org/*", "new_issues": true})
 	h := open()
 	sync := func() error {
 		warning, err := h.sync(t.Context(), client, "me", settings)
@@ -108,7 +108,7 @@ func TestGitHubHookReconciliation(t *testing.T) {
 	if len(hooks) != 3 || !slices.Equal(hooks[3].Events, []string{"issues", "pull_request"}) {
 		t.Fatalf("unexpected create: %+v", hooks)
 	}
-	settings.Repos = "org/repo"
+	settings = githubSettings(map[string]any{"repos": "org/repo", "new_issues": true, "review": settings.Review})
 	h = open()
 	if err := sync(); err != nil {
 		t.Fatal(err)
@@ -127,11 +127,11 @@ func TestGitHubHookReconciliation(t *testing.T) {
 	if err != nil || strings.Contains(string(raw), endpoint.Secret) {
 		t.Fatal("state must be stored without the raw webhook secret")
 	}
-	settings.Repos = ""
+	settings = githubSettings(map[string]any{"new_issues": true, "review": false})
 	if err := sync(); err == nil || !strings.Contains(err.Error(), "owner/name") || len(hooks) != 2 {
 		t.Fatalf("clearing repositories should remove the managed hook: %v, %v", err, hooks)
 	}
-	settings.Repos = "org/repo"
+	settings = githubSettings(map[string]any{"repos": "org/repo", "new_issues": true, "review": settings.Review})
 	if err := sync(); err != nil {
 		t.Fatal(err)
 	}
@@ -319,6 +319,17 @@ func TestGitHubHookWorkerRetriesFailuresAndReturnsToRegularCadence(t *testing.T)
 func TestGitHubHookConnectionFailureSurvivesInboxRefresh(t *testing.T) {
 	inbox, _ := newGitHubHookWorkerTestInbox(t, "")
 	inbox.settings.NewIssues = false
+	if err := inbox.hooks.save("org/repo", githubHookRecord{
+		URL: "https://hub.example/hooks/managed/github/00112233445566778899aabb",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inbox.hooks.api = func(_ context.Context, method, path string, _, _ any) error {
+		if method != "GET" || path != "repos/org/repo/hooks?per_page=100" {
+			t.Fatalf("unexpected hook API call: %s %s", method, path)
+		}
+		return nil
+	}
 	connect := inbox.client
 	inbox.client = func(context.Context) (*githubClient, error) {
 		return nil, errGitHubConnection
@@ -330,8 +341,24 @@ func TestGitHubHookConnectionFailureSurvivesInboxRefresh(t *testing.T) {
 	if err := inbox.sync(t.Context()); err != nil || !strings.Contains(inbox.view().Error, errGitHubConnection.Error()) {
 		t.Fatalf("inbox refresh lost webhook warning: %v, view=%q", err, inbox.view().Error)
 	}
-	if err := inbox.syncHooks(t.Context()); err != nil || inbox.view().Error != "" {
-		t.Fatalf("webhook recovery did not clear warning: %v, view=%q", err, inbox.view().Error)
+	if err := inbox.syncHooks(t.Context()); err != nil || inbox.view().Error != "" || len(inbox.hooks.records) != 0 {
+		t.Fatalf("webhook recovery did not remove historical state and clear warning: %v, view=%q", err, inbox.view().Error)
+	}
+}
+
+func TestGitHubHookSyncSkipsAuthAndAPIWhenDisabledAndEmpty(t *testing.T) {
+	inbox, _ := newGitHubHookWorkerTestInbox(t, "org/repo")
+	inbox.settings.NewIssues = false
+	inbox.client = func(context.Context) (*githubClient, error) {
+		t.Fatal("empty reconciliation requested GitHub credentials")
+		return nil, nil
+	}
+	inbox.hooks.api = func(context.Context, string, string, any, any) error {
+		t.Fatal("empty reconciliation called the hook API")
+		return nil
+	}
+	if err := inbox.syncHooks(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -358,7 +385,7 @@ func newGitHubHookWorkerTestInbox(t *testing.T, repos string) (*githubInbox, *at
 	}))
 	t.Cleanup(github.Close)
 	dir := t.TempDir()
-	inbox, err := newGitHubInbox(dir, githubOptions{Repos: repos, NewIssues: true})
+	inbox, err := newGitHubInbox(dir, githubSettings(map[string]any{"repos": repos, "new_issues": true, "review": false}))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -158,6 +158,16 @@ func (g *githubInbox) syncHooks(parent context.Context) (failure error) {
 	}()
 	ctx, cancel := context.WithTimeout(parent, githubSyncTimeout)
 	defer cancel()
+	if !g.settings.NewIssues && !g.settings.Review {
+		if err := g.hooks.lock(ctx); err != nil {
+			return err
+		}
+		empty := len(g.hooks.records) == 0
+		<-g.hooks.gate
+		if empty {
+			return nil
+		}
+	}
 	client, err := g.connect(ctx)
 	if err != nil {
 		return err
@@ -189,7 +199,7 @@ func (h *githubHooks) sync(ctx context.Context, client *githubClient, login stri
 	}
 	desired := make(map[string]bool)
 	if len(events) > 0 {
-		for _, repo := range githubRepoPatterns(settings.Repos) {
+		for _, repo := range settings.repoPatterns {
 			if explicitGitHubRepo(repo) {
 				desired[repo] = true
 			} else {

@@ -14,6 +14,31 @@ import (
 	"time"
 )
 
+func TestGitHubRepoFiltersPreserveDisplayAndMatching(t *testing.T) {
+	const display = " Org/Exact, OTHER/*\tother/*\n third/repo\r "
+	opts := githubSettings(map[string]any{"repos": display})
+	if opts.Repos != display {
+		t.Fatalf("display = %q, want %q", opts.Repos, display)
+	}
+	for repo, want := range map[string]bool{
+		"ORG/exact": true, "org/another": false,
+		"Other/Anything": true, "other-team/repo": false,
+		"third/REPO": true, "unlisted/repo": false,
+	} {
+		if got := opts.includes(repo); got != want {
+			t.Errorf("includes(%q) = %t, want %t", repo, got, want)
+		}
+	}
+	for _, config := range []map[string]any{nil, {"repos": ""}, {"repos": " ,\t\n "}} {
+		if !githubSettings(config).includes("unlisted/repo") {
+			t.Errorf("empty filter excluded a repository: %v", config)
+		}
+	}
+	if githubSettings(map[string]any{"repos": "org/re*"}).includes("org/repo") {
+		t.Fatal("partial repository wildcard matched")
+	}
+}
+
 func TestGitHubInboxSyncAndLocalDone(t *testing.T) {
 	ctx := t.Context()
 	var broken, subjectFailures, subjectGone, revised, commentUncertain atomic.Bool

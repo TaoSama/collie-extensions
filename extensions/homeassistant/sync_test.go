@@ -47,14 +47,32 @@ func TestSessionStartupSubscribesBeforeOneBaseline(t *testing.T) {
 
 func TestSessionStartupFallsBackWhenSubscriptionTimesOut(t *testing.T) {
 	f := newFixtureHA(t)
+	canceled := make(chan struct{}, 1)
 	f.mu.Lock()
-	f.stallWS = true
+	f.stallWS = canceled
 	f.mu.Unlock()
 	a := fixtureApp(t, new(fixtureHost), f.url)
-	authorizeFixture(t, a)
-	s := a.session.Load()
+	s := newSession(t.Context(), a.config, fixtureToken)
+	s.ha.subscribeTimeout = 100 * time.Millisecond
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.run()
+	}()
+	t.Cleanup(func() {
+		s.close()
+		<-done
+	})
+	waitUntil(t, func() bool {
+		select {
+		case <-canceled:
+			return true
+		default:
+			return false
+		}
+	})
 	waitUntil(t, func() bool { return s.render().Status == restReady && readHas(s, "snapshot", "12 kWh") })
-	checkStartupRequests(t, f, s.config.ids, []string{"GET /api/", "GET /api/websocket", "GET /api/"})
+	checkStartupRequests(t, f, s.config.ids, []string{"GET /api/websocket", "GET /api/"})
 }
 
 func checkStartupRequests(t *testing.T, f *fixtureHA, ids, prefix []string) {

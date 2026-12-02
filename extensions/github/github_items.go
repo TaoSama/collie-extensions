@@ -78,11 +78,25 @@ type githubOptions struct {
 	Mention   bool   `json:"mention"`
 	Team      bool   `json:"team"`
 	NewIssues bool   `json:"new_issues"`
+
+	repoPatterns []string
+	exactRepos   map[string]struct{}
+	repoOwners   map[string]struct{}
 }
 
 func githubSettings(config map[string]any) githubOptions {
 	opts := githubOptions{Review: true, Assign: true, CI: true, Mention: true}
 	opts.Repos, _ = config["repos"].(string)
+	opts.repoPatterns = strings.FieldsFunc(strings.ToLower(opts.Repos), githubRepoSeparator)
+	opts.exactRepos = make(map[string]struct{})
+	opts.repoOwners = make(map[string]struct{})
+	for _, pattern := range opts.repoPatterns {
+		if owner, ok := strings.CutSuffix(pattern, "/*"); ok {
+			opts.repoOwners[owner] = struct{}{}
+		} else {
+			opts.exactRepos[pattern] = struct{}{}
+		}
+	}
 	for key, dst := range map[string]*bool{"review": &opts.Review, "assign": &opts.Assign, "ci": &opts.CI, "mention": &opts.Mention, "team": &opts.Team, "new_issues": &opts.NewIssues} {
 		if b, ok := config[key].(bool); ok {
 			*dst = b
@@ -91,27 +105,19 @@ func githubSettings(config map[string]any) githubOptions {
 	return opts
 }
 
-func githubRepoPatterns(value string) []string {
-	return strings.FieldsFunc(strings.ToLower(value), githubRepoSeparator)
-}
-
 func githubRepoSeparator(r rune) bool {
 	return r == ',' || r == ' ' || r == '\n' || r == '\r' || r == '\t'
 }
 
 func (o githubOptions) includes(repo string) bool {
-	patterns := githubRepoPatterns(o.Repos)
-	if len(patterns) == 0 {
+	if len(o.repoPatterns) == 0 {
 		return true
 	}
 	repo = strings.ToLower(repo)
 	owner, _, _ := strings.Cut(repo, "/")
-	for _, p := range patterns {
-		if p == repo || p == owner+"/*" {
-			return true
-		}
-	}
-	return false
+	_, exact := o.exactRepos[repo]
+	_, wildcard := o.repoOwners[owner]
+	return exact || wildcard
 }
 
 func (o githubOptions) needs(kind string) bool {

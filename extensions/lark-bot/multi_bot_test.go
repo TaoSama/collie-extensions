@@ -74,7 +74,7 @@ func startBotManager(t *testing.T, h host, factory platformFactory, dir string, 
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool {
-		bots, _, _ := m.snapshot()
+		bots := m.snapshot()
 		for _, b := range bots {
 			b.mu.RLock()
 			restoring := b.restoring
@@ -184,6 +184,39 @@ func listFixtureBots(t *testing.T, m *botManager) []botEntry {
 		t.Fatal(err)
 	}
 	return out.(multiStatus).Bots
+}
+
+func TestMultiBotStatusUsesActiveNamedSlotWhenDefaultIsInactive(t *testing.T) {
+	h := &scopedFixtureHost{secrets: make(map[string]secretBlob)}
+	factory := multiFixtureFactory{"cli_second": &fixturePlatform{}}
+	m := startBotManager(t, h, factory, t.TempDir(), true)
+	defer m.close()
+
+	config := &botConfig{AppID: "cli_second", LoginMethod: "manual"}
+	named := managedFixturePair(t, m, "second", "cli_second", "ou_second", "oc_second", config)
+	result, err := managerCall(t, m, "connector.status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := result.(multiStatus)
+	if st.State != "ok" || st.Binding == nil || st.Binding.ID != named.Binding.ID ||
+		len(st.Bots) != 1 || st.Bots[0].ID != "second" {
+		t.Fatalf("unexpected aggregate status: %+v", st)
+	}
+	if _, err := managerCall(t, m, "connector.logout", botTarget{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := managerCall(t, m, "connector.logout", botTarget{BotID: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	result, err = managerCall(t, m, "connector.status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st = result.(multiStatus)
+	if st.State != "not_signed_in" || len(st.Bots) != 1 || st.Bots[0].ID != "second" || st.Bots[0].State != "not_signed_in" {
+		t.Fatalf("unexpected status after targeted logout: %+v", st)
+	}
 }
 
 func TestMultipleBotsKeepLegacyBindingAndIsolateRouting(t *testing.T) {

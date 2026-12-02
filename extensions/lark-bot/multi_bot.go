@@ -138,18 +138,18 @@ func (m *botManager) initialize(p initParams) (*initResult, *rpcError) {
 	return &initResult{1, extensionID, version}, nil
 }
 
-func (m *botManager) snapshot() ([]*managedBot, bool, bool) {
+func (m *botManager) snapshot() []*managedBot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	list := make([]*managedBot, 0, len(m.order))
 	for _, id := range m.order {
 		list = append(list, m.bots[id])
 	}
-	return list, m.multi, m.ready
+	return list
 }
 
 func (m *botManager) close() {
-	list, _, _ := m.snapshot()
+	list := m.snapshot()
 	if len(list) == 0 {
 		return
 	}
@@ -158,24 +158,24 @@ func (m *botManager) close() {
 	}
 	// The first bot runs draft expiry, which can close other bots.
 	list[0].close()
-	list, _, _ = m.snapshot()
+	list = m.snapshot()
 	for _, b := range list[1:] {
 		b.close()
 	}
 }
 
-func (m *botManager) status(list []*managedBot, multi bool) any {
-	summary := list[0].status()
-	if !multi {
-		return summary
-	}
+func (m *botManager) status(list []*managedBot) multiStatus {
+	var summary status
 	entries := make([]botEntry, 0, len(list))
 	restoring := false
-	for _, b := range list {
+	for i, b := range list {
 		b.mu.RLock()
 		st, meta := b.statusLocked(), b.metadata
 		restoring = restoring || b.restoring
 		b.mu.RUnlock()
+		if i == 0 {
+			summary = st
+		}
 		if meta.AppID == "" && st.Binding == nil && st.Error == "" {
 			continue
 		}
@@ -198,12 +198,14 @@ func (m *botManager) handle(ctx context.Context, method string, raw json.RawMess
 		}
 		return m.initialize(p)
 	}
-	list, multi, ready := m.snapshot()
+	m.mu.Lock()
+	first, multi, ready := m.bots[defaultBotID], m.multi, m.ready
+	m.mu.Unlock()
 	if !ready {
 		return nil, failure("not_initialized", "扩展尚未初始化")
 	}
 	if !multi || method == "ping" {
-		return list[0].handle(ctx, method, raw)
+		return first.handle(ctx, method, raw)
 	}
 	target, update, profileErr, routeErr := decodeBotRequest(raw, method, true)
 	if routeErr != nil {
@@ -222,13 +224,13 @@ func (m *botManager) handle(ctx context.Context, method string, raw json.RawMess
 	}
 	switch method {
 	case "connector.status":
-		return m.status(list, multi), nil
+		return m.status(m.snapshot()), nil
 	case "channel.send":
 		var req sendRequest
 		if err := decodeParams(raw, &req); err != nil {
 			return nil, err
 		}
-		return m.send(ctx, list, req)
+		return m.send(ctx, m.snapshot(), req)
 	case "connector.login.step":
 		var req loginParams
 		if err := decodeParams(raw, &req); err != nil {
@@ -359,7 +361,7 @@ func (m *botManager) remove(ctx context.Context, b *managedBot) *rpcError {
 func (b *managedBot) touchDraft() { b.draftExpiry.Store(time.Now().Add(pairTTL).UnixNano()) }
 
 func (m *botManager) expireDrafts() {
-	list, _, _ := m.snapshot()
+	list := m.snapshot()
 	now := time.Now().UnixNano()
 	for _, b := range list {
 		if b.id == defaultBotID || b.draftExpiry.Load() > now || b.current() != nil || !b.life.TryLock() {

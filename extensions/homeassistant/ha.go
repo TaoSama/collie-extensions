@@ -26,18 +26,22 @@ var (
 )
 
 type haClient struct {
-	base  *url.URL
-	token string
-	http  *http.Client
+	base             *url.URL
+	token            string
+	http             *http.Client
+	subscribeTimeout time.Duration
 }
 
 func newHA(base *url.URL, token string) *haClient {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	return &haClient{base, token, &http.Client{
-		Transport:     transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	return &haClient{
+		base: base, token: token, subscribeTimeout: requestTimeout,
+		http: &http.Client{
+			Transport:     transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
 }
 
 func (h *haClient) request(ctx context.Context, method, path string, body, result any) error {
@@ -168,7 +172,7 @@ const (
 )
 
 func (h *haClient) subscribe(ctx context.Context) (*websocket.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, h.subscribeTimeout)
 	defer cancel()
 	u := *h.base
 	u.Path = "/api/websocket"

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,9 +21,24 @@ import (
 const (
 	protocol    = 1
 	extensionID = "github"
-	version     = "0.1.3"
 	maxFrame    = 4 << 20
 )
+
+//go:embed collie-extension.json
+var manifestJSON []byte
+
+var version = func() string {
+	var manifest struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(manifestJSON, &manifest); err != nil {
+		panic(fmt.Errorf("decode embedded extension manifest: %w", err))
+	}
+	if manifest.Version == "" {
+		panic("embedded extension manifest has no version")
+	}
+	return manifest.Version
+}()
 
 type frame struct {
 	ID     string          `json:"id"`

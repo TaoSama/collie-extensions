@@ -34,7 +34,7 @@ type fixtureHA struct {
 	failWrite     bool
 	blockWrites   bool
 	noWS          bool
-	stallWS       bool
+	stallWS       chan struct{}
 	registry      json.RawMessage
 	next          chan *fixtureStream
 	startupEvents []wsFrame
@@ -73,12 +73,18 @@ func (f *fixtureHA) setLocked(id, value string) haState {
 
 func (f *fixtureHA) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+	}
 	noWS, stallWS, startupEvents := f.noWS, f.stallWS, f.startupEvents
 	f.mu.Unlock()
 	if r.URL.Path == "/api/websocket" {
-		if stallWS {
+		if stallWS != nil {
 			<-r.Context().Done()
+			select {
+			case stallWS <- struct{}{}:
+			default:
+			}
 			return
 		}
 		if noWS {
