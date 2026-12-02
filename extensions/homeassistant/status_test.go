@@ -97,9 +97,10 @@ func TestSessionStopsAfterAuthorizationRejection(t *testing.T) {
 		status   int
 		requests int32
 	}{
-		{"REST probe", "/api/", http.StatusUnauthorized, 1},
-		{"REST entity fetch", "/api/states/" + fixtureLight, http.StatusForbidden, 2},
-		{"WebSocket handshake", "/api/websocket", 0, 3},
+		{"REST probe", "/api/", http.StatusUnauthorized, 2},
+		{"REST entity fetch", "/api/states/" + fixtureLight, http.StatusForbidden, 3},
+		{"WebSocket upgrade", "/api/websocket", http.StatusUnauthorized, 1},
+		{"WebSocket handshake", "/api/websocket", 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var hits atomic.Int32
@@ -115,6 +116,10 @@ func TestSessionStopsAfterAuthorizationRejection(t *testing.T) {
 				}
 				if r.URL.Path == "/api/" {
 					w.WriteHeader(http.StatusOK)
+					return
+				}
+				if r.URL.Path == "/api/websocket" {
+					http.NotFound(w, r)
 					return
 				}
 				if err := json.NewEncoder(w).Encode(haState{ID: fixtureLight, Value: "on", Updated: time.Now()}); err != nil {
@@ -141,9 +146,6 @@ func TestSessionStopsAfterAuthorizationRejection(t *testing.T) {
 				t.Fatal("session worker did not exit after authorization rejection")
 			}
 			want := []connection{needsAuth}
-			if tc.status == 0 {
-				want = []connection{restReady, needsAuth}
-			}
 			if !reflect.DeepEqual(states, want) || hits.Load() != tc.requests {
 				t.Fatalf("status changes %v, requests %d, want %v and %d", states, hits.Load(), want, tc.requests)
 			}

@@ -25,17 +25,19 @@ const fixturePrivate = "sensor.example_private"
 const registryCommand = "config/entity_registry/get_entries"
 
 type fixtureHA struct {
-	url         string
-	t           *testing.T
-	mu          sync.Mutex
-	states      map[string]haState
-	requests    []string
-	writes      int
-	failWrite   bool
-	blockWrites bool
-	noWS        bool
-	registry    json.RawMessage
-	next        chan *fixtureStream
+	url           string
+	t             *testing.T
+	mu            sync.Mutex
+	states        map[string]haState
+	requests      []string
+	writes        int
+	failWrite     bool
+	blockWrites   bool
+	noWS          bool
+	stallWS       bool
+	registry      json.RawMessage
+	next          chan *fixtureStream
+	startupEvents []wsFrame
 }
 
 type fixtureStream struct {
@@ -72,14 +74,18 @@ func (f *fixtureHA) setLocked(id, value string) haState {
 func (f *fixtureHA) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
-	noWS := f.noWS
+	noWS, stallWS, startupEvents := f.noWS, f.stallWS, f.startupEvents
 	f.mu.Unlock()
 	if r.URL.Path == "/api/websocket" {
+		if stallWS {
+			<-r.Context().Done()
+			return
+		}
 		if noWS {
 			http.NotFound(w, r)
 			return
 		}
-		f.serveWS(w, r)
+		f.serveWS(w, r, startupEvents)
 		return
 	}
 	if r.Header.Get("Authorization") != "Bearer "+fixtureToken {
@@ -151,7 +157,7 @@ func (f *fixtureHA) respond(w http.ResponseWriter, v any) {
 	}
 }
 
-func (f *fixtureHA) serveWS(w http.ResponseWriter, r *http.Request) {
+func (f *fixtureHA) serveWS(w http.ResponseWriter, r *http.Request, startupEvents []wsFrame) {
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		f.t.Error(err)
@@ -189,6 +195,12 @@ func (f *fixtureHA) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := wsjson.Write(ctx, conn, wsFrame{ID: sub.ID, Type: "result", Success: true}); err != nil {
 		return
+	}
+	for _, event := range startupEvents {
+		event.ID = sub.ID
+		if err := wsjson.Write(ctx, conn, event); err != nil {
+			return
+		}
 	}
 	var request struct {
 		ID        int      `json:"id"`
@@ -243,11 +255,15 @@ func (f *fixtureHA) stream(t *testing.T) *fixtureStream {
 }
 
 func (s *fixtureStream) send(id string, state *haState) {
+	s.events <- fixtureEvent(id, state)
+}
+
+func fixtureEvent(id string, state *haState) wsFrame {
 	m := wsFrame{Type: "event"}
 	m.Event.Type = "state_changed"
 	m.Event.Fired = time.Now().UTC()
 	m.Event.Data.ID, m.Event.Data.State = id, state
-	s.events <- m
+	return m
 }
 
 type fixtureHost struct {

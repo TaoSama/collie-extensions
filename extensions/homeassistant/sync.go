@@ -230,14 +230,10 @@ func (s *session) run() {
 	var lastFallback time.Time
 	backoff := time.Second
 	for s.ctx.Err() == nil {
-		if time.Since(lastFallback) >= fallbackInterval {
-			lastFallback = time.Now()
-			if !s.syncREST() {
-				return
-			}
-		}
 		conn, err := s.ha.subscribe(s.ctx)
 		if err == nil {
+			// Read the baseline after subscribing so watch can drain any changes
+			// queued while the REST requests were in flight.
 			err = s.baseline(wsReady)
 			if err == nil {
 				backoff = time.Second
@@ -252,6 +248,12 @@ func (s *session) run() {
 		if errors.Is(err, errAuth) {
 			s.setStatus(needsAuth)
 			return
+		}
+		if s.ctx.Err() == nil && time.Since(lastFallback) >= fallbackInterval {
+			lastFallback = time.Now()
+			if !s.syncREST() {
+				return
+			}
 		}
 		// Keep REST polling on schedule even when websocket reconnects back off.
 		end := time.Now().Add(backoff)
