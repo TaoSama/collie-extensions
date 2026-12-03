@@ -205,10 +205,7 @@ func (b *bot) initializeState(p initParams, restore bool) (any, *rpcError) {
 		return nil, internalError("无法打开扩展数据")
 	}
 	b.store = s
-	b.appID = strings.TrimSpace(p.Config.AppID)
-	b.createApp = p.Config.LoginMethod != "manual" && b.appID == ""
-	b.signupName = strings.TrimSpace(p.Config.SignupName)
-	b.signupAvatar = strings.TrimSpace(p.Config.SignupAvatar)
+	b.configureLoginLocked(p.Config)
 	b.decisions = slices.Contains(p.Host.Capabilities, capDecision)
 	b.initialized, b.restoring = true, restore
 	if restore {

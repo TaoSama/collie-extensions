@@ -87,3 +87,56 @@ func TestViewAndSnapshotStayWithinProtocolBudget(t *testing.T) {
 		t.Fatalf("invalid snapshot at limits: %d bytes, error %v", len(raw), err)
 	}
 }
+
+func TestAddTrendsSkipsEncodingWithoutEligibleSeries(t *testing.T) {
+	s := &session{
+		config: config{metrics: []metric{{ID: fixtureSensor}, {ID: fixturePrivate}}},
+		trends: map[string][]float64{fixtureSensor: {1}, fixturePrivate: {1, 2}},
+	}
+	rows := []row{{Value: "1"}, {Value: noData}}
+	v := panel(wsReady)
+	v.add(section{Title: "指标", Rows: rows})
+
+	allocations := testing.AllocsPerRun(100, func() { v.addTrends(s, rows) })
+	if allocations != 0 {
+		t.Fatalf("addTrends allocated without an eligible series: %g allocations", allocations)
+	}
+	if len(rows[0].Trend) != 0 || len(rows[1].Trend) != 0 {
+		t.Fatalf("unexpected trends: %+v", rows)
+	}
+}
+
+func TestAddTrendsAtViewBudgetBoundary(t *testing.T) {
+	s := &session{
+		config: config{metrics: []metric{{ID: fixtureSensor}}},
+		trends: map[string][]float64{fixtureSensor: {1, 2}},
+	}
+	for _, tc := range []struct {
+		name  string
+		extra int
+	}{
+		{"exact fit", 0},
+		{"one byte over", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := []row{{Kind: "metric", Value: "2"}}
+			v := panel(wsReady)
+			v.add(section{Title: "指标", Rows: rows})
+			base, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows[0].Label = strings.Repeat("x", maxView-len(base)-len(`,"trend":[1,2]`)+tc.extra)
+			v.addTrends(s, rows)
+
+			raw, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hasTrend := len(rows[0].Trend) != 0; hasTrend != (tc.extra == 0) ||
+				len(raw) > maxView || (hasTrend && len(raw) != maxView) {
+				t.Fatalf("encoded view size = %d, trend = %v", len(raw), rows[0].Trend)
+			}
+		})
+	}
+}

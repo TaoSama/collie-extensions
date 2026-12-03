@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -314,15 +315,20 @@ func (g *githubInbox) mark(id, login, version string, done bool) error {
 		}
 		return errors.New("这条 GitHub 事项已更新，请刷新后再处理")
 	}
-	next := g.snapshot
-	next.Done = make(map[string]githubDone, len(g.snapshot.Done))
-	for k, v := range g.snapshot.Done {
-		next.Done[k] = v
-	}
+	prior, marked := g.snapshot.Done[id]
+	now := time.Now().UTC()
 	if done {
-		if prior, ok := next.Done[id]; !ok || prior.Item.Version != it.Version || time.Since(prior.At) > githubRetention {
-			next.Done[id] = githubDone{Item: it, At: time.Now().UTC()}
+		if marked && prior.Item.Version == it.Version && now.Sub(prior.At) <= githubRetention {
+			return nil
 		}
+	} else if !marked {
+		return nil
+	}
+
+	next := g.snapshot
+	next.Done = maps.Clone(g.snapshot.Done)
+	if done {
+		next.Done[id] = githubDone{Item: it, At: now}
 	} else {
 		delete(next.Done, id)
 	}

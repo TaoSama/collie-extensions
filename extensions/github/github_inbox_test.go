@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -371,4 +372,74 @@ func TestGitHubRateLimitHeaders(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGitHubInboxMarkSkipsEqualDone(t *testing.T) {
+	dir := t.TempDir()
+	inbox, err := newGitHubInbox(dir, githubSettings(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := githubItem{ID: "o/repo/issues/1", Version: "v1"}
+	if err := inbox.saveSync(githubSnapshot{Login: "owner", Items: []githubItem{item}}); err != nil {
+		t.Fatal(err)
+	}
+	mark := func(done bool) {
+		t.Helper()
+		if err := inbox.mark(item.ID, "owner", item.Version, done); err != nil {
+			t.Fatal(err)
+		}
+	}
+	diskMark := func() (githubDone, bool) {
+		t.Helper()
+		reopened, err := newGitHubInbox(dir, githubSettings(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		prior, ok := reopened.snapshot.Done[item.ID]
+		return prior, ok
+	}
+	assertNoWrite := func(done bool) {
+		t.Helper()
+		stamp := time.Unix(10000, 0)
+		if err := os.Chtimes(inbox.path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		mark(done)
+		info, err := os.Stat(inbox.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.ModTime().Equal(stamp) {
+			t.Errorf("repeated done=%t rewrote the snapshot", done)
+		}
+	}
+
+	assertNoWrite(false)
+	mark(true)
+	initial, ok := diskMark()
+	if !ok || initial.Item.Version != item.Version {
+		t.Fatalf("Done change was not persisted: %+v", initial)
+	}
+	assertNoWrite(true)
+	expired := githubDone{Item: item, At: initial.At.Add(-githubRetention - time.Hour)}
+	inbox.snapshot.Done[item.ID] = expired
+	if err := inbox.save(inbox.snapshot); err != nil {
+		t.Fatal(err)
+	}
+	mark(true)
+	if renewed, ok := diskMark(); !ok || !renewed.At.After(expired.At) {
+		t.Fatalf("expired Done was not renewed: %+v", renewed)
+	}
+	item.Version = "v2"
+	inbox.snapshot.Items[0] = item
+	mark(true)
+	if updated, ok := diskMark(); !ok || updated.Item.Version != item.Version {
+		t.Fatalf("new version was not persisted: %+v", updated)
+	}
+	mark(false)
+	if _, ok := diskMark(); ok {
+		t.Fatal("Done removal was not persisted")
+	}
+	assertNoWrite(false)
 }

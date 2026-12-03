@@ -110,19 +110,27 @@ func (s *session) render() view {
 // Reserve space for every configured row first, then add whole trend series
 // in configuration order as long as the encoded view fits the host budget.
 func (v *view) addTrends(s *session, rows []row) {
-	base, err := json.Marshal(v)
-	if err != nil {
-		return
-	}
-	remaining := maxView - len(base)
+	var remaining int
+	measured := false
 	for i, m := range s.config.metrics {
 		points := s.trends[m.ID]
 		if rows[i].Value == noData || len(points) < 2 {
 			continue
 		}
 		raw, err := json.Marshal(points)
+		if err != nil {
+			continue
+		}
+		if !measured {
+			base, err := json.Marshal(v)
+			if err != nil {
+				return
+			}
+			remaining = maxView - len(base)
+			measured = true
+		}
 		size := len(raw) + len(`,"trend":`)
-		if err == nil && size <= remaining {
+		if size <= remaining {
 			rows[i].Trend = append([]float64(nil), points...)
 			remaining -= size
 		}
