@@ -36,7 +36,7 @@ func githubCheckTone(state string) (string, string) {
 	}
 }
 
-func githubChecks(ctx context.Context, g *githubClient, repo, sha string) ([]githubCheck, error) {
+func githubChecks(ctx context.Context, g *githubClient, repo, sha string, includeLogs bool) ([]githubCheck, error) {
 	base := "/repos/" + repo + "/commits/" + url.PathEscape(sha)
 	var checks []githubCheck
 	err := githubPages(ctx, g, base+"/check-runs?per_page=100", func(page string) (http.Header, error) {
@@ -65,7 +65,7 @@ func githubChecks(ctx context.Context, g *githubClient, repo, sha string) ([]git
 			if strings.HasPrefix(c.DetailsURL, "https://") {
 				check.URL = c.DetailsURL
 			}
-			if tone == "bad" {
+			if includeLogs && tone == "bad" {
 				check.Log = githubTail(c.Output.Summary+"\n"+c.Output.Text, githubLogTailSize)
 			}
 			checks = append(checks, check)
@@ -93,7 +93,7 @@ func githubChecks(ctx context.Context, g *githubClient, repo, sha string) ([]git
 			if strings.HasPrefix(c.TargetURL, "https://") {
 				check.URL = c.TargetURL
 			}
-			if tone == "bad" {
+			if includeLogs && tone == "bad" {
 				check.Log = githubTail(c.Description, githubLogTailSize)
 			}
 			checks = append(checks, check)
@@ -214,7 +214,7 @@ func githubReadDetail(ctx context.Context, g *githubClient, it githubItem, login
 		d.Branch = subject.Head.Ref + " → " + subject.Base.Ref
 		d.Diff = fmt.Sprintf("+%d −%d · %d 个文件", subject.Additions, subject.Deletions, subject.ChangedFiles)
 		if subject.Head.SHA != "" {
-			d.Checks, err = githubChecks(ctx, g, it.Repo, subject.Head.SHA)
+			d.Checks, err = githubChecks(ctx, g, it.Repo, subject.Head.SHA, true)
 			if err != nil {
 				return d, err
 			}

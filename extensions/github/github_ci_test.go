@@ -171,6 +171,68 @@ func TestGitHubCIRateLimitKeepsLastSnapshot(t *testing.T) {
 	}
 }
 
+func TestGitHubCILogsOnlyInDetail(t *testing.T) {
+	var logRequests atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/notifications", "/repos/o/repo/issues/1/timeline":
+			githubCITestReply(t, w, `[]`)
+		case "/search/issues":
+			githubCITestReply(t, w, `{"items":[{"number":1,"repository_url":"https://api.github.com/repos/o/repo"}]}`)
+		case "/repos/o/repo/pulls/1":
+			githubCITestReply(t, w, `{"state":"open","user":{"login":"owner"},"head":{"sha":"head"}}`)
+		case "/repos/o/repo/commits/head/check-runs":
+			githubCITestReply(t, w, `{"check_runs":[
+				{"id":1,"name":"job","status":"completed","conclusion":"failure","details_url":"https://github.com/o/repo/actions/runs/1/job/123","output":{"summary":"job summary"}},
+				{"id":2,"name":"check","status":"completed","conclusion":"failure","output":{"summary":"check summary","text":"check output"}},
+				{"id":3,"name":"passed","status":"completed","conclusion":"success","details_url":"https://github.com/o/repo/actions/runs/1/job/124","output":{"summary":"passed summary"}}
+			]}`)
+		case "/repos/o/repo/commits/head/status":
+			githubCITestReply(t, w, `{"statuses":[{"id":4,"context":"status","state":"failure","description":"status description"}]}`)
+		case "/repos/o/repo/actions/jobs/123/logs":
+			logRequests.Add(1)
+			githubCITestReply(t, w, "job log")
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mock.Close()
+
+	ctx := t.Context()
+	client := &githubClient{base: mock.URL, http: mock.Client()}
+	checks, err := githubChecks(ctx, client, "o/repo", "head", false)
+	if err != nil || len(checks) != 4 {
+		t.Fatalf("summary checks = %+v, err = %v", checks, err)
+	}
+	for _, check := range checks {
+		if check.Log != "" {
+			t.Errorf("summary assembled a log for %q: %q", check.Name, check.Log)
+		}
+	}
+	items, err := githubReadItems(ctx, client, "owner", githubSettings(nil), nil, time.Now())
+	if err != nil || len(items) != 1 || items[0].Version != "head:check@2,job@1,status@4" {
+		t.Fatalf("summary items = %+v, err = %v", items, err)
+	}
+	if got := logRequests.Load(); got != 0 {
+		t.Errorf("summary downloaded %d job logs", got)
+	}
+
+	detail, err := githubReadDetail(ctx, client, items[0], "owner")
+	wantLogs := []string{"job log", "check summary\ncheck output", "", "status description"}
+	if err != nil || len(detail.Checks) != len(wantLogs) {
+		t.Fatalf("detail checks = %+v, err = %v", detail.Checks, err)
+	}
+	for i, want := range wantLogs {
+		if check := detail.Checks[i]; check.Log != want {
+			t.Errorf("detail log for %q = %q, want %q", check.Name, check.Log, want)
+		}
+	}
+	if got := logRequests.Load(); got != 1 {
+		t.Errorf("detail downloaded %d job logs, want 1", got)
+	}
+}
+
 func githubCITestReply(t *testing.T, w http.ResponseWriter, payload string) {
 	t.Helper()
 	if _, err := fmt.Fprint(w, payload); err != nil {

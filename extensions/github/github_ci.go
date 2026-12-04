@@ -81,7 +81,7 @@ func githubOwnFailures(ctx context.Context, g *githubClient, login string, opts 
 				checks.Add(1)
 				go func() {
 					defer checks.Done()
-					result.checks, result.err = githubChecks(ctx, g, result.head.repo, result.head.sha)
+					result.checks, result.err = githubChecks(ctx, g, result.head.repo, result.head.sha, false)
 				}()
 			}
 			checks.Wait()
