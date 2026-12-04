@@ -181,17 +181,21 @@ func metricValue(m metric, state haState, registry sensorDisplayOptions) string 
 	if !ok {
 		return noData
 	}
-	out := strconv.FormatFloat(value, 'g', -1, 64)
-	precisionFound := false
+	digits := -1
 	for _, precision := range []*displayPrecision{registry.Display, state.Attributes.Display, registry.Suggested, state.Attributes.Suggested} {
 		if precision != nil && *precision >= 0 {
-			out = formatMetricNumber(value, int(*precision))
-			precisionFound = true
+			digits = int(*precision)
 			break
 		}
 	}
-	if !precisionFound && math.Trunc(value) != value {
+	var out string
+	switch {
+	case digits >= 0:
+		out = formatMetricNumber(value, digits)
+	case math.Trunc(value) != value:
 		out = strings.TrimRight(strings.TrimRight(formatMetricNumber(value, defaultFractionDigits), "0"), ".")
+	default:
+		out = strconv.FormatFloat(value, 'g', -1, 64)
 	}
 	if strings.Trim(out, "-0.") == "" {
 		out = strings.TrimPrefix(out, "-")
