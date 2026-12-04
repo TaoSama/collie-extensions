@@ -52,6 +52,23 @@ func (b *bot) rememberMetadata(info botMetadata) {
 	b.metadata = info
 }
 
+func (b *bot) connectionChanged(ep *endpoint, online bool) {
+	b.mu.Lock()
+	current := b.active
+	changed := ep.online.Swap(online) != online && current != nil && current.endpoint == ep
+	refresh := changed && online && !current.metadataVerified
+	if changed && online {
+		current.metadataVerified = false
+	}
+	b.mu.Unlock()
+	if changed {
+		b.notify("status")
+	}
+	if refresh {
+		b.run(func() { b.refreshMetadata(current) })
+	}
+}
+
 func (b *bot) refreshMetadata(a *session) {
 	reader, ok := a.endpoint.api.(botInfoReader)
 	if !ok {

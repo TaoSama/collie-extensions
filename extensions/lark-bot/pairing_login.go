@@ -68,7 +68,7 @@ func (b *bot) startLogin(ctx context.Context, req loginParams) (loginStep, *rpcE
 		return loginStep{}, internalError("无法开始配对")
 	}
 	p := &pairing{step: step, appID: appID, expires: time.Now().Add(pairTTL)}
-	b.pairing = p
+	b.setPairingLocked(p)
 	out := p.prompt("")
 	b.mu.Unlock()
 	if create {
@@ -104,7 +104,7 @@ func (b *bot) continueLogin(ctx context.Context, req loginParams) (loginStep, *r
 	}
 	if !time.Now().Before(p.expires) {
 		if p.registration != nil {
-			out := p.registrationFallbackLocked("扫码步骤已过期")
+			out := b.registrationFallbackLocked(p, "扫码步骤已过期")
 			b.mu.Unlock()
 			return out, nil
 		}

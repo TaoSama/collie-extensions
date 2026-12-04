@@ -17,17 +17,18 @@ const (
 )
 
 type pairing struct {
-	step         string
-	appID        string
-	code         string
-	expires      time.Time
-	started      time.Time
-	attempts     int
-	creds        credentials
-	source       *endpoint
-	target       *endpoint
-	registration *registration
-	fallback     string
+	step             string
+	appID            string
+	code             string
+	expires          time.Time
+	started          time.Time
+	attempts         int
+	creds            credentials
+	source           *endpoint
+	target           *endpoint
+	registration     *registration
+	fallback         string
+	metadataVerified bool
 }
 
 func (b *bot) restore() {
@@ -141,20 +142,18 @@ func (b *bot) clearPairingLocked() {
 		if b.releaseApp != nil && p.appID != "" && p.appID != b.metadata.AppID {
 			b.releaseApp(p.appID)
 		}
-		b.pairing = nil
+		b.setPairingLocked(nil)
 	}
 }
 
 func (b *bot) expirePairing() {
-	if !b.control.TryLock() {
-		return
-	}
+	b.control.Lock()
 	defer b.control.Unlock()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if p := b.pairing; p != nil && !time.Now().Before(p.expires) {
 		if p.registration != nil {
-			p.registrationFallbackLocked("扫码步骤已过期")
+			b.registrationFallbackLocked(p, "扫码步骤已过期")
 			return
 		}
 		b.clearPairingLocked()
@@ -182,7 +181,8 @@ func (b *bot) preparePairing(ctx context.Context, p *pairing, secret, creator st
 	identityCtx, cancelIdentity := context.WithTimeout(ctx, apiTimeout)
 	var info botInfo
 	var err error
-	if reader, ok := api.(botInfoReader); ok {
+	reader, hasMetadata := api.(botInfoReader)
+	if hasMetadata {
 		info, err = reader.botInfo(identityCtx)
 	} else {
 		info.OpenID, err = api.identity(identityCtx)
@@ -250,7 +250,8 @@ func (b *bot) preparePairing(ctx context.Context, p *pairing, secret, creator st
 		RegisteredOwner: verifiedOwner != "",
 	}
 	p.code, p.started = code, time.Now()
-	p.expires = p.started.Add(pairTTL)
+	p.metadataVerified = hasMetadata
+	b.setPairingExpiryLocked(p, p.started.Add(pairTTL))
 	if p.creds.RegisteredOwner {
 		// Keep the socket offline until the verified binding has been saved.
 		return loginStep{}, nil
@@ -306,7 +307,8 @@ func (b *bot) commitPairing(ctx context.Context, p *pairing, creds credentials) 
 	}
 	b.rememberMetadata(creds.metadata())
 	b.installLocked(creds, p.target)
-	b.pairing = nil
+	b.active.metadataVerified = p.metadataVerified && !p.target.online.Load()
+	b.setPairingLocked(nil)
 	b.mu.Unlock()
 	if p.target != p.source {
 		b.listen(p.target)

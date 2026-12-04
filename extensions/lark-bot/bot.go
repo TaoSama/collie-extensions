@@ -71,9 +71,10 @@ type endpoint struct {
 
 type session struct {
 	credentials
-	endpoint *endpoint
-	ctx      context.Context
-	cancel   context.CancelFunc
+	endpoint         *endpoint
+	ctx              context.Context
+	cancel           context.CancelFunc
+	metadataVerified bool
 }
 
 type bot struct {
@@ -93,6 +94,7 @@ type bot struct {
 	sends        sync.Map
 	inboxWake    chan struct{}
 	clickWake    chan struct{}
+	pairingWake  chan struct{}
 	mu           sync.RWMutex
 	initialized  bool
 	restoring    bool
@@ -112,7 +114,7 @@ type bot struct {
 
 func newBot(host host, factory platformFactory) *bot {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &bot{host: host, factory: factory, registrar: feishuRegistrar, secretKey: extensionID, ctx: ctx, cancel: cancel, inboxWake: make(chan struct{}, 1), clickWake: make(chan struct{}, 1)}
+	return &bot{host: host, factory: factory, registrar: feishuRegistrar, secretKey: extensionID, ctx: ctx, cancel: cancel, inboxWake: make(chan struct{}, 1), clickWake: make(chan struct{}, 1), pairingWake: make(chan struct{}, 1)}
 }
 
 func (b *bot) close() {
@@ -212,8 +214,10 @@ func (b *bot) initializeState(p initParams, restore bool) (any, *rpcError) {
 		b.run(b.restore)
 	}
 	b.run(func() { b.work(b.inboxWake, b.deliverInbox) })
-	b.run(func() { b.work(b.clickWake, b.deliverDecisions) })
-	b.run(func() { b.work(nil, b.expirePairing) })
+	if b.decisions {
+		b.run(func() { b.work(b.clickWake, b.deliverDecisions) })
+	}
+	b.run(b.watchPairingExpiry)
 	return initResult{1, extensionID, version}, nil
 }
 
@@ -306,15 +310,7 @@ func (b *bot) listen(ep *endpoint) {
 			func(event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
 				return b.onClick(ep, event)
 			},
-			func(online bool) {
-				changed := ep.online.Swap(online) != online
-				if current := b.current(); changed && current != nil && current.endpoint == ep {
-					b.notify("status")
-					if online {
-						b.run(func() { b.refreshMetadata(current) })
-					}
-				}
-			})
+			func(online bool) { b.connectionChanged(ep, online) })
 	})
 }
 

@@ -161,7 +161,7 @@ func (b *bot) startRegistration(ctx context.Context, p *pairing, avatar string, 
 	}
 	now := time.Now()
 	b.mu.Lock()
-	p.expires = now.Add(expiry)
+	b.setPairingExpiryLocked(p, now.Add(expiry))
 	p.registration = &registration{
 		deviceCode:   data.DeviceCode,
 		url:          link,
@@ -310,10 +310,10 @@ func (b *bot) pollRegistration(ctx context.Context, p *pairing) (loginStep, *rpc
 func (b *bot) registrationFallback(p *pairing, message string) loginStep {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return p.registrationFallbackLocked(message)
+	return b.registrationFallbackLocked(p, message)
 }
 
-func (p *pairing) registrationFallbackLocked(message string) loginStep {
+func (b *bot) registrationFallbackLocked(p *pairing, message string) loginStep {
 	if p.target != nil {
 		// A save failure can leave an unused endpoint attached to this step.
 		p.target.cancel()
@@ -321,7 +321,7 @@ func (p *pairing) registrationFallbackLocked(message string) loginStep {
 		p.creds = credentials{}
 	}
 	p.registration = nil
-	p.expires = time.Now().Add(pairTTL)
+	b.setPairingExpiryLocked(p, time.Now().Add(pairTTL))
 	if p.appID == "" {
 		p.fallback = message + "。可输入已有应用的 App ID，或关闭后重新扫码。"
 	} else {
