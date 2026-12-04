@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -13,33 +13,26 @@ import (
 
 func startRegisteredOwner(t *testing.T, b *bot) loginParams {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		switch r.Form.Get("action") {
+	serveRegistration(t, b, func(form url.Values) (int, any) {
+		switch form.Get("action") {
 		case "begin":
-			httpJSON(t, w, map[string]string{"device_code": "fixture", "user_code": "public-fixture"})
+			return http.StatusOK, map[string]string{"device_code": "fixture", "user_code": "public-fixture"}
 		case "poll":
-			httpJSON(t, w, map[string]any{
+			return http.StatusOK, map[string]any{
 				"client_id": "cli_created", "client_secret": fakeSecret,
 				"user_info": map[string]string{"open_id": "ou_owner", "tenant_brand": "feishu"},
-			})
+			}
 		default:
 			t.Error("unexpected registration action")
-			w.WriteHeader(http.StatusBadRequest)
+			return http.StatusBadRequest, nil
 		}
-	}))
-	t.Cleanup(server.Close)
+	})
 	b.createApp = true
-	b.registrar = appRegistrar{server.URL, server.Client()}
 	login, err := b.login(context.Background(), loginParams{})
 	if err != nil || login.Kind != "qr" {
 		t.Fatalf("could not start QR login: %+v %v", login, err)
 	}
-	b.pairing.registration.nextPoll = time.Time{}
+	allowRegistrationPoll(b)
 	return loginParams{Step: login.Step}
 }
 
@@ -149,7 +142,7 @@ func TestRegistrationRetriesSavingWithoutStartingAnotherApplication(t *testing.T
 	host.mu.Lock()
 	host.failSave = false
 	host.mu.Unlock()
-	b.pairing.registration.nextPoll = time.Time{}
+	allowRegistrationPoll(b)
 	step, err = b.login(context.Background(), poll)
 	if err != nil || !step.Done || b.current().endpoint != target {
 		t.Fatalf("save retry did not reuse the existing endpoint: %+v %v", step, err)

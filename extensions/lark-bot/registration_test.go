@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -18,47 +17,38 @@ import (
 func TestRegistrationBindsOnlyAfterPrivateChatProof(t *testing.T) {
 	const deviceCode = "fixture-device-code"
 	var polls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil || r.Method != http.MethodPost {
-			t.Errorf("invalid registration request: method=%s err=%v", r.Method, err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		var body string
-		switch r.Form.Get("action") {
+	b := fixtureBot(t, t.TempDir(), "", nil, &fixtureHost{}, &fixturePlatform{})
+	defer b.close()
+	b.createApp = true
+	serveRegistration(t, b, func(form url.Values) (int, any) {
+		switch form.Get("action") {
 		case "begin":
-			if r.Form.Get("archetype") != "PersonalAgent" || r.Form.Get("auth_method") != "client_secret" {
+			if form.Get("archetype") != "PersonalAgent" || form.Get("auth_method") != "client_secret" {
 				t.Error("unexpected registration options")
 			}
-			body = `{"device_code":"fixture-device-code","user_code":"test + code","interval":5,"expires_in":90}`
+			return http.StatusOK, map[string]any{
+				"device_code": deviceCode, "user_code": "test + code", "interval": 5, "expires_in": 90,
+			}
 		case "poll":
-			if r.Form.Get("device_code") != deviceCode {
+			if form.Get("device_code") != deviceCode {
 				t.Error("poll did not use the issued device code")
 			}
 			switch polls.Add(1) {
 			case 1:
-				w.WriteHeader(http.StatusBadRequest)
-				body = `{"error":"authorization_pending"}`
+				return http.StatusBadRequest, map[string]string{"error": "authorization_pending"}
 			case 2:
-				w.WriteHeader(http.StatusBadRequest)
-				body = `{"error":"slow_down"}`
+				return http.StatusBadRequest, map[string]string{"error": "slow_down"}
 			default:
-				body = `{"client_id":"cli_created","client_secret":"` + fakeSecret + `","user_info":{"tenant_brand":"feishu"}}`
+				return http.StatusOK, map[string]any{
+					"client_id": "cli_created", "client_secret": fakeSecret,
+					"user_info": map[string]string{"tenant_brand": "feishu"},
+				}
 			}
 		default:
 			t.Error("unknown registration action")
-			w.WriteHeader(http.StatusBadRequest)
+			return http.StatusBadRequest, nil
 		}
-		if _, err := fmt.Fprint(w, body); err != nil {
-			t.Error(err)
-		}
-	}))
-	defer server.Close()
-	h := &fixtureHost{}
-	b := fixtureBot(t, t.TempDir(), "", nil, h, &fixturePlatform{})
-	defer b.close()
-	b.createApp = true
-	b.registrar = appRegistrar{server.URL, server.Client()}
+	})
 
 	call := func(params loginParams) loginStep {
 		t.Helper()
@@ -89,17 +79,17 @@ func TestRegistrationBindsOnlyAfterPrivateChatProof(t *testing.T) {
 		t.Fatal("polled before the platform interval elapsed")
 	}
 	for _, want := range []int{5, 10} {
-		b.pairing.registration.nextPoll = time.Time{}
+		allowRegistrationPoll(b)
 		if polled := call(params); polled.Kind != "qr" || polled.Interval != want {
 			t.Fatalf("unexpected pending registration step: interval=%d", polled.Interval)
 		}
 	}
-	b.pairing.registration.nextPoll = time.Time{}
+	allowRegistrationPoll(b)
 	created := call(params)
 	if !created.RegistrationComplete || created.URL != "" || created.Interval != 1 || b.pairing.target != nil {
 		t.Fatal("temporary avatar was not released before preparing the binding")
 	}
-	b.pairing.registration.nextPoll = time.Time{}
+	allowRegistrationPoll(b)
 	approved := call(params)
 	if approved.Kind != "secret" || approved.Label != "一次性配对验证码" || approved.Error != "" {
 		t.Fatal("approval did not move to private-chat proof")
@@ -119,29 +109,25 @@ func TestRegistrationBindsOnlyAfterPrivateChatProof(t *testing.T) {
 
 func TestRegistrationPollRetriesAndPreservesAppIDOnFallback(t *testing.T) {
 	var polls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body string
-		switch polls.Add(1) {
-		case 1:
-			w.WriteHeader(http.StatusServiceUnavailable)
-			body = `{}`
-		case 2:
-			body = `{"client_id":"cli_created"}`
-		case 3:
-			body = `{"client_id":"cli_created","client_secret":" "}`
-		default:
-			t.Error("unexpected registration poll")
-			w.WriteHeader(http.StatusBadRequest)
-		}
-		if _, err := fmt.Fprint(w, body); err != nil {
-			t.Error(err)
-		}
-	}))
-	defer server.Close()
-
 	b := fixtureBot(t, t.TempDir(), "", nil, &fixtureHost{}, &fixturePlatform{})
 	defer b.close()
-	b.registrar = appRegistrar{server.URL, server.Client()}
+	serveRegistration(t, b, func(form url.Values) (int, any) {
+		if form.Get("action") != "poll" {
+			t.Error("unexpected registration action")
+			return http.StatusBadRequest, nil
+		}
+		switch polls.Add(1) {
+		case 1:
+			return http.StatusServiceUnavailable, map[string]string{}
+		case 2:
+			return http.StatusOK, map[string]string{"client_id": "cli_created"}
+		case 3:
+			return http.StatusOK, map[string]string{"client_id": "cli_created", "client_secret": " "}
+		default:
+			t.Error("unexpected registration poll")
+			return http.StatusBadRequest, nil
+		}
+	})
 	start, err := b.login(context.Background(), loginParams{})
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +139,7 @@ func TestRegistrationPollRetriesAndPreservesAppIDOnFallback(t *testing.T) {
 
 	poll := func() loginStep {
 		t.Helper()
-		p.registration.nextPoll = time.Time{}
+		allowRegistrationPoll(b)
 		step, err := b.login(context.Background(), loginParams{Step: start.Step})
 		if err != nil {
 			t.Fatal(err)
@@ -176,16 +162,14 @@ func TestRegistrationPollRetriesAndPreservesAppIDOnFallback(t *testing.T) {
 }
 
 func TestDeniedRegistrationOffersManualLogin(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		if _, err := fmt.Fprint(w, `{"error":"access_denied"}`); err != nil {
-			t.Error(err)
-		}
-	}))
-	defer server.Close()
 	b := fixtureBot(t, t.TempDir(), "", nil, &fixtureHost{}, &fixturePlatform{})
 	defer b.close()
-	b.registrar = appRegistrar{server.URL, server.Client()}
+	serveRegistration(t, b, func(form url.Values) (int, any) {
+		if form.Get("action") != "poll" {
+			t.Error("unexpected registration action")
+		}
+		return http.StatusBadRequest, map[string]string{"error": "access_denied"}
+	})
 	start, err := b.login(context.Background(), loginParams{})
 	if err != nil {
 		t.Fatal(err)
