@@ -3,13 +3,13 @@
   "extensions": [
     {
       "id": "github",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "name": "GitHub",
       "description": "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态，发表评论或发给 Collie。",
       "package": {
-        "url": "release:github-v0.1.6/github-0.1.6.tar.gz",
-        "sha256": "74de25cef9dd7ed70e75aedaf2eb866cb97a0fcdc67066c75fd42219bd53983f",
-        "size": 5248672
+        "url": "release:github-v0.1.7/github-0.1.7.tar.gz",
+        "sha256": "8939f644a653599ae15ccf0f7f1ef1f4378cd868f2f1dd7c26d9e07829ca6793",
+        "size": 5250393
       }
     },
     {
@@ -25,13 +25,13 @@
     },
     {
       "id": "lark-bot",
-      "version": "0.1.11",
+      "version": "0.1.12",
       "name": "飞书机器人",
       "description": "将飞书自建应用机器人接入 Collie，支持私聊、群提及、回复与私聊确认卡。",
       "package": {
-        "url": "release:lark-bot-v0.1.11/lark-bot-0.1.11.tar.gz",
-        "sha256": "db379f254ed0c05e521b6eaa1cc2990411a8bd6ee06218f927c89b53a336599d",
-        "size": 6479120
+        "url": "release:lark-bot-v0.1.12/lark-bot-0.1.12.tar.gz",
+        "sha256": "025c0f7dab121bdc3a28360269d07dc0dfab2451d70be874b30a913e84fbae7c",
+        "size": 6479496
       }
     }
   ]
