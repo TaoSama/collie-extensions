@@ -3,13 +3,13 @@
   "extensions": [
     {
       "id": "github",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "name": "GitHub",
       "description": "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态，发表评论或发给 Collie。",
       "package": {
-        "url": "release:github-v0.1.8/github-0.1.8.tar.gz",
-        "sha256": "65e45bb26f18deb87701ae3a0a30523d175562677387b68905f464ce2f14f9e4",
-        "size": 5271951
+        "url": "release:github-v0.1.9/github-0.1.9.tar.gz",
+        "sha256": "03937ce95136782d37e1ea7b6d0ce3c59dd0e2e185ea16b4d1395cb49490569d",
+        "size": 5272216
       }
     },
     {
