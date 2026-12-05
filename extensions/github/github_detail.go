@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type githubCheck struct {
@@ -172,17 +173,20 @@ type githubReview struct {
 }
 
 type githubDetail struct {
-	Why       string           `json:"why"`
-	State     string           `json:"state"`
-	Body      string           `json:"body,omitempty"`
-	Branch    string           `json:"branch,omitempty"`
-	Diff      string           `json:"diff,omitempty"`
-	URL       string           `json:"url"`
-	Labels    []string         `json:"labels,omitempty"`
-	Checks    []githubCheck    `json:"checks,omitempty"`
-	Reviewers []githubReview   `json:"reviewers,omitempty"`
-	Activity  []githubActivity `json:"activity,omitempty"`
+	Why           string           `json:"why"`
+	State         string           `json:"state"`
+	Body          string           `json:"body,omitempty"`
+	BodyTruncated bool             `json:"body_truncated,omitempty"`
+	Branch        string           `json:"branch,omitempty"`
+	Diff          string           `json:"diff,omitempty"`
+	URL           string           `json:"url"`
+	Labels        []string         `json:"labels,omitempty"`
+	Checks        []githubCheck    `json:"checks,omitempty"`
+	Reviewers     []githubReview   `json:"reviewers,omitempty"`
+	Activity      []githubActivity `json:"activity,omitempty"`
 }
+
+const githubDetailBodyLimit = 16 << 10
 
 type githubTimelineEvent struct {
 	ID                    int64
@@ -199,7 +203,14 @@ func githubReadDetail(ctx context.Context, g *githubClient, it githubItem, login
 	if err != nil {
 		return githubDetail{}, err
 	}
-	d := githubDetail{Why: it.Why, State: subject.State, URL: it.URL}
+	d := githubDetail{Why: it.Why, State: subject.State, URL: it.URL, Body: subject.Body}
+	if len(d.Body) > githubDetailBodyLimit {
+		end := githubDetailBodyLimit
+		for !utf8.RuneStart(d.Body[end]) {
+			end--
+		}
+		d.Body, d.BodyTruncated = d.Body[:end], true
+	}
 	if strings.HasPrefix(subject.HTMLURL, "https://github.com/") {
 		d.URL = subject.HTMLURL
 	}
@@ -212,7 +223,6 @@ func githubReadDetail(ctx context.Context, g *githubClient, it githubItem, login
 	if it.Type == "Release" {
 		return d, nil
 	}
-	d.Body = subject.Body
 	if it.Type == "PullRequest" {
 		d.Branch = subject.Head.Ref + " → " + subject.Base.Ref
 		d.Diff = fmt.Sprintf("+%d −%d · %d 个文件", subject.Additions, subject.Deletions, subject.ChangedFiles)
