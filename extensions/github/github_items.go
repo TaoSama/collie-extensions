@@ -132,6 +132,8 @@ func (o githubOptions) needs(kind string) bool {
 		return o.Mention
 	case "team":
 		return o.Team
+	case "new_issue":
+		return o.NewIssues
 	}
 	return false
 }

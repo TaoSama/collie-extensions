@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "github",
   "name": "GitHub",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态，发表评论或发给 Collie。",
   "icon": "icon.svg",
   "engines": {"collie_protocol": 1},
@@ -14,7 +14,7 @@
   },
   "requires": ["gh"],
   "contributes": {
-    "connector": {"id": "github", "capabilities": ["status", "inbox_items", "managed_webhook"]}
+    "connector": {"id": "github", "capabilities": ["status", "inbox_items", "managed_webhook", "github_issue_import"]}
   },
   "configuration": {
     "type": "object",
@@ -25,7 +25,7 @@
       "ci": {"type": "boolean", "title": "你开的 PR 的 CI 失败", "default": true},
       "mention": {"type": "boolean", "title": "评论里 @你", "default": true},
       "team": {"type": "boolean", "title": "@了你所在的团队", "default": false},
-      "new_issues": {"type": "boolean", "title": "这些仓库的新 Issue", "description": "通过仓库 webhook 接收逐个填写的 owner/name 仓库的新 Issue。", "default": false}
+      "new_issues": {"type": "boolean", "title": "这些仓库的新 Issue", "description": "通过仓库 webhook 将逐个填写的 owner/name 仓库的新 Issue 加入收件箱。", "default": false}
     }
   },
   "permissions": {"network": ["api.github.com"]},

@@ -177,6 +177,17 @@ func (g *githubInbox) handle(ctx context.Context, req frame) (any, *rpcError) {
 			state = "error"
 		}
 		return map[string]any{"state": state, "account": view.Login, "error": view.Error}, nil
+	case "connector.inbox.github.import_issue":
+		var ref githubIssueRef
+		if err := json.Unmarshal(req.Params, &ref); err != nil || !g.settings.acceptsIssue(ref) {
+			return nil, &rpcError{"invalid_params", "新 Issue 导入只适用于已开启新 Issue 的指定仓库"}
+		}
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := g.importIssue(ctx, ref); err != nil {
+			return bad(err)
+		}
+		return map[string]bool{"ok": true}, nil
 	case "connector.inbox.items":
 		return g.view(), nil
 	case "connector.inbox.items.sync":

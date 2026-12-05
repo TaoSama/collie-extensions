@@ -17,7 +17,7 @@
 
 在「接入 → GitHub」逐个填写 `owner/name`，再勾选「请你 Review 的 PR」或「这些仓库的新 Issue」。支持 `managed_webhook` 的 Collie Hub 会通过启动参数 `--url` 提供公网 HTTPS 地址。扩展用 hub 的 `gh` 为各仓库管理 webhook，地址和签名密钥均自动配置。`owner/*` 不创建仓库 hook，扩展状态会说明原因。
 
-GitHub 会推送启用后的新 Issue，以及请求登录账号本人或其团队评审的 PR。Hub 验证 GitHub 签名后将事件投递到 `github:owner/name#编号`，来源为 `webhook:github`，默认是 `candidate`。标签、后续提交等更新无需逐条进入 Router。
+GitHub 会推送启用后的新 Issue，以及请求登录账号本人或其团队评审的 PR。Hub 验证 GitHub 签名后将新 Issue 加入 GitHub 收件箱，并将事件投递到 `github:owner/name#编号`，来源为 `webhook:github`，默认是 `candidate`。标签、后续提交等更新无需逐条进入 Router。
 
 仓库 hook 需要仓库管理权限。缺少 OAuth 权限时，在 hub 运行 `gh auth refresh -h github.com -s admin:repo_hook`。团队评审过滤还需要 GitHub 账号可读团队成员身份（OAuth `read:org`），团队不可读时可能漏收团队评审。取消选项会更新订阅，取消两项或移除仓库会尝试删除扩展管理的 hook。停用或卸载会使旧签名失效，并在「接入」列出未确认清理的仓库及手动删除命令。
 

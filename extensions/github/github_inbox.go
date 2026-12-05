@@ -30,6 +30,7 @@ type githubSnapshot struct {
 	Login  string                `json:"login"`
 	Source string                `json:"source"`
 	At     time.Time             `json:"at"`
+	Issues map[string]githubItem `json:"webhook_issues,omitempty"`
 	Items  []githubItem          `json:"items"`
 	Done   map[string]githubDone `json:"done"`
 }
@@ -183,8 +184,10 @@ func (g *githubInbox) saveSync(next githubSnapshot) error {
 	defer g.mu.Unlock()
 	next.Done = make(map[string]githubDone)
 	if strings.EqualFold(next.Login, g.snapshot.Login) {
-		versions := make(map[string]string, len(next.Items))
-		for _, item := range next.Items {
+		next.Issues = retainedGitHubIssues(g.snapshot.Issues, next.At)
+		items := g.inboxItems(next, next.At)
+		versions := make(map[string]string, len(items))
+		for _, item := range items {
 			versions[item.ID] = item.Version
 		}
 		for id, done := range g.snapshot.Done {
@@ -269,8 +272,9 @@ func (g *githubInbox) view() githubInboxView {
 		v.Attempted = &at
 	}
 	now := time.Now()
-	seen := make(map[string]bool, len(g.snapshot.Items))
-	for _, item := range g.snapshot.Items {
+	items := g.inboxItems(g.snapshot, now)
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
 		seen[item.ID] = true
 		if !opts.includes(item.Repo) {
 			continue
@@ -293,7 +297,7 @@ func (g *githubInbox) view() githubInboxView {
 }
 
 func (g *githubInbox) itemLocked(id string) (githubItem, bool) {
-	for _, item := range g.snapshot.Items {
+	for _, item := range g.inboxItems(g.snapshot, time.Now()) {
 		if item.ID == id {
 			return item, true
 		}
