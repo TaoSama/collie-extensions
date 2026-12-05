@@ -13,16 +13,23 @@ type pairingMetadataPlatform struct {
 	*fixturePlatform
 	connected chan func(bool)
 	reads     atomic.Int32
+	initial   botInfo
 }
 
-func (p *pairingMetadataPlatform) open(string, string) platform { return p }
+func (p *pairingMetadataPlatform) open(app, secret string) platform {
+	if secret != fakeSecret {
+		return p.fixturePlatform.open(app, secret)
+	}
+	return p
+}
+
+const fixtureBotAvatar = "https://images.feishucdn.com/profile.png"
 
 func (p *pairingMetadataPlatform) botInfo(context.Context) (botInfo, error) {
-	name := "Initial profile"
-	if p.reads.Add(1) > 1 {
-		name = "Refreshed profile"
+	if p.reads.Add(1) == 1 {
+		return p.initial, nil
 	}
-	return botInfo{OpenID: "ou_robot", Name: name}, nil
+	return botInfo{OpenID: "ou_robot", Name: "Refreshed profile", AvatarURL: fixtureBotAvatar}, nil
 }
 
 func (p *pairingMetadataPlatform) listen(ctx context.Context, _ func(*larkim.P2MessageReceiveV1) error,
@@ -32,7 +39,11 @@ func (p *pairingMetadataPlatform) listen(ctx context.Context, _ func(*larkim.P2M
 }
 
 func TestRegisteredPairingReusesProfileOnFirstConnection(t *testing.T) {
-	p := &pairingMetadataPlatform{fixturePlatform: &fixturePlatform{creator: "ou_owner"}, connected: make(chan func(bool), 1)}
+	p := &pairingMetadataPlatform{
+		fixturePlatform: &fixturePlatform{creator: "ou_owner"},
+		connected:       make(chan func(bool), 1),
+		initial:         botInfo{OpenID: "ou_robot", Name: "Initial profile", AvatarURL: fixtureBotAvatar},
+	}
 	b := newBot(&fixtureHost{}, p)
 	t.Cleanup(b.close)
 	initializeFixture(t, b, t.TempDir(), "", nil)
@@ -62,5 +73,49 @@ func TestRegisteredPairingReusesProfileOnFirstConnection(t *testing.T) {
 	b.bg.Wait()
 	if reads := p.reads.Load(); reads != 2 {
 		t.Fatalf("profile reads = %d, want one during verification and one on reconnect", reads)
+	}
+}
+
+func TestPairingRefreshesIncompleteProfileOnFirstConnection(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		initial    botInfo
+		registered bool
+	}{
+		{"registered without name", botInfo{OpenID: "ou_robot", AvatarURL: fixtureBotAvatar}, true},
+		{"registered without avatar", botInfo{OpenID: "ou_robot", Name: "Initial profile"}, true},
+		{"manual already online", botInfo{OpenID: "ou_robot"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &pairingMetadataPlatform{
+				fixturePlatform: &fixturePlatform{creator: "ou_owner"},
+				connected:       make(chan func(bool), 1),
+				initial:         tc.initial,
+			}
+			b := newBot(&fixtureHost{}, p)
+			t.Cleanup(b.close)
+			initializeFixture(t, b, t.TempDir(), "", nil)
+			if tc.registered {
+				step, err := b.login(t.Context(), startRegisteredOwner(t, b))
+				if err != nil || !step.Done {
+					t.Fatalf("pairing did not complete: %+v %v", step, err)
+				}
+				waitFor(t, func() bool { return len(p.connected) != 0 })
+				(<-p.connected)(true)
+			} else {
+				proof, ep := pairStart(t, b, "cli_fixture")
+				waitFor(t, func() bool { return len(p.connected) != 0 })
+				(<-p.connected)(true)
+				pairFinish(t, b, proof, ep, "ou_owner", "oc_owner")
+			}
+			waitFor(t, func() bool {
+				b.mu.RLock()
+				defer b.mu.RUnlock()
+				return b.metadata.Name == "Refreshed profile" && b.metadata.AvatarURL == fixtureBotAvatar
+			})
+			if reads := p.reads.Load(); reads != 2 {
+				t.Fatalf("profile reads = %d, want verification and one refresh", reads)
+			}
+		})
 	}
 }

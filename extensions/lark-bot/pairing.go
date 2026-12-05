@@ -250,7 +250,7 @@ func (b *bot) preparePairing(ctx context.Context, p *pairing, secret, creator st
 		RegisteredOwner: verifiedOwner != "",
 	}
 	p.code, p.started = code, time.Now()
-	p.metadataVerified = hasMetadata
+	p.metadataVerified = info.Name != "" && info.AvatarURL != ""
 	b.setPairingExpiryLocked(p, p.started.Add(pairTTL))
 	if p.creds.RegisteredOwner {
 		// Keep the socket offline until the verified binding has been saved.
@@ -307,7 +307,13 @@ func (b *bot) commitPairing(ctx context.Context, p *pairing, creds credentials) 
 	}
 	b.rememberMetadata(creds.metadata())
 	b.installLocked(creds, p.target)
-	b.active.metadataVerified = p.metadataVerified && !p.target.online.Load()
+	if p.target.online.Load() {
+		if !p.metadataVerified {
+			b.startMetadataRefreshLocked(b.active)
+		}
+	} else {
+		b.active.metadataVerified = p.metadataVerified
+	}
 	b.setPairingLocked(nil)
 	b.mu.Unlock()
 	if p.target != p.source {
