@@ -195,6 +195,30 @@ func (g *githubInbox) handle(ctx context.Context, req frame) (any, *rpcError) {
 			return bad(err)
 		}
 		return g.view(), nil
+	case "connector.inbox.items.read", "connector.read.mark":
+		var body githubReadRequest
+		if err := json.Unmarshal(req.Params, &body); err != nil || body.Login == "" || len(body.Items) == 0 {
+			return nil, &rpcError{"invalid_params", "无效的 GitHub 事项参数"}
+		}
+		for _, item := range body.Items {
+			if item.ID == "" || item.Version == "" {
+				return nil, &rpcError{"invalid_params", "无效的 GitHub 事项参数"}
+			}
+		}
+		if req.Method == "connector.inbox.items.read" {
+			result, err := g.read(body)
+			if err != nil {
+				return bad(err)
+			}
+			return result, nil
+		}
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		result, err := g.markReadBack(ctx, body)
+		if err != nil {
+			return bad(err)
+		}
+		return result, nil
 	case "connector.inbox.items.detail", "connector.inbox.items.mark", "connector.inbox.items.comment":
 		var body struct {
 			ID, Login, Text, Version string

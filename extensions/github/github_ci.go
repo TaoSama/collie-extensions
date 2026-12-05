@@ -127,6 +127,9 @@ func githubApplyChecks(it githubItem, pr githubSubject, checks []githubCheck, op
 	it.Unread = true
 	// Keep a direct request on the same PR even if the CI toggle is off.
 	if prior, ok := items[it.ID]; !ok || !prior.NeedsMe || opts.CI {
+		if prior.Notice.canReadBack() {
+			it.Notice = prior.Notice
+		}
 		items[it.ID] = it
 	}
 }

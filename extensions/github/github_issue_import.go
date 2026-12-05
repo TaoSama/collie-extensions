@@ -63,7 +63,7 @@ func (g *githubInbox) saveIssue(item githubItem, login, source string, now time.
 	defer g.mu.Unlock()
 	next := g.snapshot
 	if !strings.EqualFold(next.Login, login) {
-		next = githubSnapshot{Login: login, Source: source, Done: make(map[string]githubDone)}
+		next = githubSnapshot{Login: login, Source: source, Done: make(map[string]githubDone), Read: make(map[string]githubRead)}
 	}
 	next.Issues = retainedGitHubIssues(next.Issues, now)
 	next.Issues[strings.ToLower(item.ID)] = item
@@ -94,6 +94,9 @@ func (g *githubInbox) inboxItems(snapshot githubSnapshot, now time.Time) []githu
 		issue := items[key]
 		if notice.NeedsMe && g.settings.needs(notice.Kind) || !issue.NeedsMe || !g.settings.NewIssues {
 			items[key] = notice
+		} else if notice.Notice.canReadBack() {
+			issue.Notice = notice.Notice
+			items[key] = issue
 		}
 	}
 	result := slices.Collect(maps.Values(items))

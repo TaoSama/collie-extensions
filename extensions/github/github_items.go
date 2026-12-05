@@ -44,6 +44,7 @@ type githubSubject struct {
 }
 
 type githubNotification struct {
+	ID         string
 	Reason     string
 	Unread     bool
 	UpdatedAt  time.Time `json:"updated_at"`
@@ -54,18 +55,19 @@ type githubNotification struct {
 }
 
 type githubItem struct {
-	ID      string    `json:"id"`
-	Repo    string    `json:"repo"`
-	Number  int       `json:"number,omitempty"`
-	Type    string    `json:"type"`
-	Title   string    `json:"title"`
-	Actor   string    `json:"actor"`
-	URL     string    `json:"url"`
-	Kind    string    `json:"kind"`
-	Why     string    `json:"why"`
-	At      time.Time `json:"at"`
-	Version string    `json:"version"`
-	Unread  bool      `json:"unread,omitempty"`
+	Notice  *githubNotice `json:"notice,omitempty"`
+	ID      string        `json:"id"`
+	Repo    string        `json:"repo"`
+	Number  int           `json:"number,omitempty"`
+	Type    string        `json:"type"`
+	Title   string        `json:"title"`
+	Actor   string        `json:"actor"`
+	URL     string        `json:"url"`
+	Kind    string        `json:"kind"`
+	Why     string        `json:"why"`
+	At      time.Time     `json:"at"`
+	Version string        `json:"version"`
+	Unread  bool          `json:"unread,omitempty"`
 	path    string
 	Reason  string `json:"reason,omitempty"`
 	NeedsMe bool   `json:"needs_me,omitempty"`
@@ -196,6 +198,7 @@ func notificationItem(n githubNotification, opts githubOptions) (githubItem, boo
 		Title: n.Subject.Title, URL: href, Kind: kind, Why: why, At: n.UpdatedAt,
 		Version: n.UpdatedAt.Format(time.RFC3339Nano), Unread: n.Unread, path: base + path,
 		Reason: n.Reason, NeedsMe: opts.needs(kind),
+		Notice: &githubNotice{ID: n.ID, UpdatedAt: n.UpdatedAt, Unread: n.Unread},
 	}, true
 }
 

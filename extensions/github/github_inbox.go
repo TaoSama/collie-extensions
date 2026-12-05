@@ -27,6 +27,7 @@ type githubDone struct {
 }
 
 type githubSnapshot struct {
+	Read   map[string]githubRead `json:"read,omitempty"`
 	Login  string                `json:"login"`
 	Source string                `json:"source"`
 	At     time.Time             `json:"at"`
@@ -183,12 +184,18 @@ func (g *githubInbox) saveSync(next githubSnapshot) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	next.Done = make(map[string]githubDone)
+	next.Read = make(map[string]githubRead)
 	if strings.EqualFold(next.Login, g.snapshot.Login) {
 		next.Issues = retainedGitHubIssues(g.snapshot.Issues, next.At)
 		items := g.inboxItems(next, next.At)
 		versions := make(map[string]string, len(items))
 		for _, item := range items {
 			versions[item.ID] = item.Version
+		}
+		for id, read := range g.snapshot.Read {
+			if _, present := versions[id]; present || next.At.Sub(read.At) <= githubRetention {
+				next.Read[id] = read
+			}
 		}
 		for id, done := range g.snapshot.Done {
 			version, present := versions[id]
@@ -228,7 +235,9 @@ func githubAccount(ctx context.Context, client *githubClient) (githubUser, error
 
 type githubItemView struct {
 	githubItem
-	DoneAt *time.Time `json:"done_at,omitempty"`
+	Notice      *githubNotice `json:"notice,omitempty"` // Shadow snapshot metadata.
+	CanReadBack bool          `json:"can_read_back,omitempty"`
+	DoneAt      *time.Time    `json:"done_at,omitempty"`
 }
 
 type githubInboxView struct {
@@ -280,7 +289,8 @@ func (g *githubInbox) view() githubInboxView {
 			continue
 		}
 		item.NeedsMe = item.NeedsMe && opts.needs(item.Kind)
-		row := githubItemView{githubItem: item}
+		item.Unread = item.Unread && g.snapshot.Read[item.ID].Version != item.Version
+		row := githubItemView{githubItem: item, CanReadBack: item.Notice.canReadBack()}
 		if done, ok := g.snapshot.Done[item.ID]; ok && done.Item.Version == item.Version && now.Sub(done.At) <= githubRetention {
 			row.DoneAt = &done.At
 		} else if item.NeedsMe {
@@ -290,7 +300,7 @@ func (g *githubInbox) view() githubInboxView {
 	}
 	for id, done := range g.snapshot.Done {
 		if !seen[id] && opts.includes(done.Item.Repo) && now.Sub(done.At) <= githubRetention {
-			v.Items = append(v.Items, githubItemView{done.Item, &done.At})
+			v.Items = append(v.Items, githubItemView{githubItem: done.Item, DoneAt: &done.At})
 		}
 	}
 	return v

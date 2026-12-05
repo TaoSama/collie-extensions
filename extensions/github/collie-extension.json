@@ -14,7 +14,7 @@
   },
   "requires": ["gh"],
   "contributes": {
-    "connector": {"id": "github", "capabilities": ["status", "inbox_items", "managed_webhook", "github_issue_import"]}
+    "connector": {"id": "github", "capabilities": ["status", "inbox_items", "inbox_items_read", "managed_webhook", "github_issue_import"]}
   },
   "configuration": {
     "type": "object",
@@ -25,7 +25,8 @@
       "ci": {"type": "boolean", "title": "你开的 PR 的 CI 失败", "default": true},
       "mention": {"type": "boolean", "title": "评论里 @你", "default": true},
       "team": {"type": "boolean", "title": "@了你所在的团队", "default": false},
-      "new_issues": {"type": "boolean", "title": "这些仓库的新 Issue", "description": "通过仓库 webhook 将逐个填写的 owner/name 仓库的新 Issue 加入收件箱。", "default": false}
+      "new_issues": {"type": "boolean", "title": "这些仓库的新 Issue", "description": "通过仓库 webhook 将逐个填写的 owner/name 仓库的新 Issue 加入收件箱。", "default": false},
+      "read_back": {"type": "boolean", "title": "在 Collie 里读过的同步为 GitHub 已读", "description": "只同步有 GitHub 通知的事项。Hub 上的 gh 需要 notifications 权限。「已处理」只在 Collie 保留 30 天。", "default": false, "x-read-back": true}
     }
   },
   "permissions": {"network": ["api.github.com"]},
