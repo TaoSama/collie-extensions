@@ -70,7 +70,8 @@ func (g *githubInbox) read(req githubReadRequest) (githubReadResult, error) {
 		next.Read[item.ID] = githubRead{Version: item.Version, At: now}
 		result.Read++
 		if item.Notice.canReadBack() {
-			ref.NoticeAt = &item.Notice.UpdatedAt
+			at := item.Notice.UpdatedAt
+			ref.NoticeAt = &at
 			result.ReadBack = append(result.ReadBack, ref)
 		}
 	}
