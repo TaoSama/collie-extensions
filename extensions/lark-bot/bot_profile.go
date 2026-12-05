@@ -99,7 +99,9 @@ func (b *bot) updateBotProfile(ctx context.Context, req botProfileUpdate) *rpcEr
 	if err := editor.updateProfile(ctx, req); err != nil {
 		return err
 	}
-	b.run(func() { b.refreshMetadata(active) })
+	b.mu.Lock()
+	b.startMetadataRefreshLocked(active)
+	b.mu.Unlock()
 	return nil
 }
 

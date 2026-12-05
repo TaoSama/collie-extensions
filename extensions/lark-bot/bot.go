@@ -75,6 +75,7 @@ type session struct {
 	ctx              context.Context
 	cancel           context.CancelFunc
 	metadataVerified bool
+	metadataRevision uint64
 }
 
 type bot struct {

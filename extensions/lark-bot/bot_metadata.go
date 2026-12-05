@@ -56,20 +56,25 @@ func (b *bot) connectionChanged(ep *endpoint, online bool) {
 	b.mu.Lock()
 	current := b.active
 	changed := ep.online.Swap(online) != online && current != nil && current.endpoint == ep
-	refresh := changed && online && !current.metadataVerified
 	if changed && online {
+		if !current.metadataVerified {
+			b.startMetadataRefreshLocked(current)
+		}
 		current.metadataVerified = false
 	}
 	b.mu.Unlock()
 	if changed {
 		b.notify("status")
 	}
-	if refresh {
-		b.run(func() { b.refreshMetadata(current) })
-	}
 }
 
-func (b *bot) refreshMetadata(a *session) {
+func (b *bot) startMetadataRefreshLocked(a *session) {
+	a.metadataRevision++
+	revision := a.metadataRevision
+	b.run(func() { b.refreshMetadata(a, revision) })
+}
+
+func (b *bot) refreshMetadata(a *session, revision uint64) {
 	reader, ok := a.endpoint.api.(botInfoReader)
 	if !ok {
 		return
@@ -81,12 +86,11 @@ func (b *bot) refreshMetadata(a *session) {
 		return
 	}
 	b.mu.Lock()
-	current := b.active
-	if current == nil || current.endpoint != a.endpoint || current.Binding.ID != a.Binding.ID {
+	if b.active != a || a.metadataRevision != revision {
 		b.mu.Unlock()
 		return
 	}
-	data := current.metadata()
+	data := a.metadata()
 	data.Name, data.AvatarURL = info.Name, info.AvatarURL
 	changed := b.metadata != data
 	b.rememberMetadata(data)
