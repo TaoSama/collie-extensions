@@ -86,7 +86,7 @@ func TestGitHubInboxSyncAndLocalDone(t *testing.T) {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
-			payload = `{"state":"open","user":{"login":"alice"},"head":{"ref":"feature","sha":"review"},"base":{"ref":"main"},"requested_reviewers":[{"login":"owner"}],"additions":5,"changed_files":1}`
+			payload = `{"state":"open","body":"Review the **new** pagination.\nSee the tests.","user":{"login":"alice"},"head":{"ref":"feature","sha":"review"},"base":{"ref":"main"},"requested_reviewers":[{"login":"owner"}],"additions":5,"changed_files":1}`
 			if revised.Load() {
 				payload = strings.Replace(payload, `"sha":"review"`, `"sha":"review2"`, 1)
 			}
@@ -178,6 +178,9 @@ func TestGitHubInboxSyncAndLocalDone(t *testing.T) {
 		t.Fatal(rpcErr)
 	}
 	detail := out.(githubDetail)
+	if detail.Body != "Review the **new** pagination.\nSee the tests." {
+		t.Fatalf("detail did not include the PR body: %+v", detail)
+	}
 	if detail.Why != "alice 请你 review 这个 PR" || len(detail.Reviewers) != 2 || len(detail.Checks) != 1 ||
 		!strings.HasSuffix(detail.Checks[0].Log, "final error marker") || len(detail.Checks[0].Log) > githubLogTailSize {
 		t.Fatalf("unexpected detail: %+v", detail)

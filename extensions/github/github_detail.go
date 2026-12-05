@@ -174,6 +174,7 @@ type githubReview struct {
 type githubDetail struct {
 	Why       string           `json:"why"`
 	State     string           `json:"state"`
+	Body      string           `json:"body,omitempty"`
 	Branch    string           `json:"branch,omitempty"`
 	Diff      string           `json:"diff,omitempty"`
 	URL       string           `json:"url"`
@@ -211,6 +212,7 @@ func githubReadDetail(ctx context.Context, g *githubClient, it githubItem, login
 	if it.Type == "Release" {
 		return d, nil
 	}
+	d.Body = subject.Body
 	if it.Type == "PullRequest" {
 		d.Branch = subject.Head.Ref + " → " + subject.Base.Ref
 		d.Diff = fmt.Sprintf("+%d −%d · %d 个文件", subject.Additions, subject.Deletions, subject.ChangedFiles)

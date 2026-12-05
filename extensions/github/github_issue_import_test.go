@@ -32,7 +32,11 @@ func TestGitHubIssueImportSurvivesConcurrentSyncAndRedelivery(t *testing.T) {
 		case "/search/issues":
 			payload = `{"items":[]}`
 		case "/repos/org/repo/issues/7":
-			payload = fmt.Sprintf(`{"number":7,"title":"Opened an issue","user":{"login":"alice"},"html_url":"https://github.com/Org/Repo/issues/7","state":"open","created_at":%q}`, created.Format(time.RFC3339))
+			payload = fmt.Sprintf(`{"number":7,"title":"Opened an issue","body":"## Steps\nOpen the inbox.","user":{"login":"alice"},"html_url":"https://github.com/Org/Repo/issues/7","state":"open","created_at":%q}`, created.Format(time.RFC3339))
+		case "/repos/Org/Repo/issues/7":
+			payload = `{"state":"open","body":"## Updated steps\nOpen the inbox."}`
+		case "/repos/Org/Repo/issues/7/timeline":
+			payload = `[]`
 		default:
 			t.Errorf("unexpected GitHub request: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -94,6 +98,13 @@ func TestGitHubIssueImportSurvivesConcurrentSyncAndRedelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	inbox = open()
+	out, rpcErr := inbox.handle(ctx, frame{Method: "connector.inbox.items.detail", Params: []byte(`{"id":"Org/Repo/issues/7","login":"owner"}`)})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	if detail := out.(githubDetail); detail.Body != "## Updated steps\nOpen the inbox." {
+		t.Fatalf("detail did not use the current Issue body: %+v", detail)
+	}
 	if err := importIssue(inbox, issue); err != nil {
 		t.Fatal(err)
 	}

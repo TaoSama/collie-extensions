@@ -27,6 +27,7 @@ type githubUser struct {
 
 type githubSubject struct {
 	Title, Name, State string
+	Body               string
 	HTMLURL            string `json:"html_url"`
 	User               githubUser
 	UpdatedAt          time.Time `json:"updated_at"`
