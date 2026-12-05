@@ -69,8 +69,8 @@ func (b *bot) connectionChanged(ep *endpoint, online bool) {
 }
 
 func (b *bot) startMetadataRefreshLocked(a *session) {
-	a.metadataRevision++
-	revision := a.metadataRevision
+	b.metadataRevision++
+	revision := b.metadataRevision
 	b.run(func() { b.refreshMetadata(a, revision) })
 }
 
@@ -86,11 +86,12 @@ func (b *bot) refreshMetadata(a *session, revision uint64) {
 		return
 	}
 	b.mu.Lock()
-	if b.active != a || a.metadataRevision != revision {
+	current := b.active
+	if current == nil || current.ctx != a.ctx || b.metadataRevision != revision {
 		b.mu.Unlock()
 		return
 	}
-	data := a.metadata()
+	data := current.metadata()
 	data.Name, data.AvatarURL = info.Name, info.AvatarURL
 	changed := b.metadata != data
 	b.rememberMetadata(data)
