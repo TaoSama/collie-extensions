@@ -173,6 +173,7 @@ func TestGitHubCIRateLimitKeepsLastSnapshot(t *testing.T) {
 
 func TestGitHubCILogsOnlyInDetail(t *testing.T) {
 	var logRequests atomic.Int32
+	secondJobStarted := make(chan struct{})
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/notifications", "/repos/o/repo/issues/1/timeline":
@@ -185,13 +186,23 @@ func TestGitHubCILogsOnlyInDetail(t *testing.T) {
 			githubCITestReply(t, w, `{"check_runs":[
 				{"id":1,"name":"job","status":"completed","conclusion":"failure","details_url":"https://github.com/o/repo/actions/runs/1/job/123","output":{"summary":"job summary"}},
 				{"id":2,"name":"check","status":"completed","conclusion":"failure","output":{"summary":"check summary","text":"check output"}},
-				{"id":3,"name":"passed","status":"completed","conclusion":"success","details_url":"https://github.com/o/repo/actions/runs/1/job/124","output":{"summary":"passed summary"}}
+				{"id":3,"name":"passed","status":"completed","conclusion":"success","details_url":"https://github.com/o/repo/actions/runs/1/job/124","output":{"summary":"passed summary"}},
+				{"id":5,"name":"second job","status":"completed","conclusion":"failure","details_url":"https://github.com/o/repo/actions/runs/1/job/125"}
 			]}`)
 		case "/repos/o/repo/commits/head/status":
 			githubCITestReply(t, w, `{"statuses":[{"id":4,"context":"status","state":"failure","description":"status description"}]}`)
 		case "/repos/o/repo/actions/jobs/123/logs":
 			logRequests.Add(1)
-			githubCITestReply(t, w, "job log")
+			select {
+			case <-secondJobStarted:
+				githubCITestReply(t, w, "job log")
+			case <-r.Context().Done():
+				t.Error("first job timed out waiting for the second to start")
+			}
+		case "/repos/o/repo/actions/jobs/125/logs":
+			logRequests.Add(1)
+			close(secondJobStarted)
+			w.WriteHeader(http.StatusNotFound)
 		default:
 			t.Errorf("unexpected request: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -202,7 +213,7 @@ func TestGitHubCILogsOnlyInDetail(t *testing.T) {
 	ctx := t.Context()
 	client := &githubClient{base: mock.URL, http: mock.Client()}
 	checks, err := githubChecks(ctx, client, "o/repo", "head", false)
-	if err != nil || len(checks) != 4 {
+	if err != nil || len(checks) != 5 {
 		t.Fatalf("summary checks = %+v, err = %v", checks, err)
 	}
 	for _, check := range checks {
@@ -211,7 +222,7 @@ func TestGitHubCILogsOnlyInDetail(t *testing.T) {
 		}
 	}
 	items, err := githubReadItems(ctx, client, "owner", githubSettings(nil), nil, time.Now())
-	if err != nil || len(items) != 1 || items[0].Version != "head:check@2,job@1,status@4" {
+	if err != nil || len(items) != 1 || items[0].Version != "head:check@2,job@1,second job@5,status@4" {
 		t.Fatalf("summary items = %+v, err = %v", items, err)
 	}
 	if got := logRequests.Load(); got != 0 {
@@ -219,7 +230,7 @@ func TestGitHubCILogsOnlyInDetail(t *testing.T) {
 	}
 
 	detail, err := githubReadDetail(ctx, client, items[0], "owner")
-	wantLogs := []string{"job log", "check summary\ncheck output", "", "status description"}
+	wantLogs := []string{"job log", "check summary\ncheck output", "", "无法读取日志尾部，可在 GitHub 查看完整日志。", "status description"}
 	if err != nil || len(detail.Checks) != len(wantLogs) {
 		t.Fatalf("detail checks = %+v, err = %v", detail.Checks, err)
 	}
@@ -228,8 +239,8 @@ func TestGitHubCILogsOnlyInDetail(t *testing.T) {
 			t.Errorf("detail log for %q = %q, want %q", check.Name, check.Log, want)
 		}
 	}
-	if got := logRequests.Load(); got != 1 {
-		t.Errorf("detail downloaded %d job logs, want 1", got)
+	if got := logRequests.Load(); got != 2 {
+		t.Errorf("detail requested %d job logs, want 2", got)
 	}
 }
 

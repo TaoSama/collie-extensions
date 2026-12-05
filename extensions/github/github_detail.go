@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -226,9 +227,18 @@ func githubReadDetail(ctx context.Context, g *githubClient, it githubItem, login
 		return d, err
 	}
 	githubApplyTimeline(&d, it, subject, login, events)
+	var logs sync.WaitGroup
+	slots := make(chan struct{}, githubCIConcurrency)
 	for i := range d.Checks {
 		c := &d.Checks[i]
-		if c.Tone == "bad" {
+		if c.Tone != "bad" {
+			continue
+		}
+		slots <- struct{}{}
+		logs.Add(1)
+		go func() {
+			defer logs.Done()
+			defer func() { <-slots }()
 			logCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			tail, err := g.jobLog(logCtx, it.Repo, c.URL)
 			cancel()
@@ -237,8 +247,9 @@ func githubReadDetail(ctx context.Context, g *githubClient, it githubItem, login
 			} else if err != nil && c.Log == "" {
 				c.Log = "无法读取日志尾部，可在 GitHub 查看完整日志。"
 			}
-		}
+		}()
 	}
+	logs.Wait()
 	return d, nil
 }
 
