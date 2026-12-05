@@ -53,6 +53,14 @@ python3 scripts/package.py --output dist
 (cd dist && sha256sum -c ./*.sha256)
 ```
 
-包内包含 Linux amd64 和 macOS arm64 程序、扩展清单、图标和许可证。脚本生成压缩包、SHA-256 校验文件和市场索引。可用 `--extension homeassistant` 单独构建一个扩展并保留其他扩展的索引条目。根目录的 `collie-marketplace.json` 记录待发布包的文件名、大小和 SHA-256。发布时先核对实际包与索引，再把包作为对应 Release 的附件。已发布版本使用固定校验值，更新时递增清单版本并重新生成索引。
+包内包含 Linux amd64 和 macOS arm64 程序、扩展清单、图标和许可证。脚本生成压缩包、SHA-256 校验文件和市场索引。可重复指定 `--extension` 构建本次发布的扩展，保留其他扩展的索引条目。根目录的 `collie-marketplace.json` 记录已发布包的文件名、大小和 SHA-256。
+
+## 发布扩展
+
+1. 递增本次发布扩展的清单版本，提交并推送源码。从这个固定提交构建本次发布的包，记录完整提交 SHA，并用 `sha256sum -c` 校验生成的附件。
+2. 按生成索引中的标签和文件名发布每个扩展的 Release。把固定的源码提交 SHA 传给 `gh release create --target`，并随 Release 上传压缩包和对应的 `.sha256` 文件。
+3. 在待提交索引的工作树执行 `python3 scripts/update_market.py --index dist/collie-marketplace.json --repo OWNER/REPO`。脚本核对变化条目的清单版本和已发布附件的文件名、大小及 SHA-256。全部通过后，一次更新根目录索引，再提交并推送索引。
+
+开发检查可用 `python3 -m unittest discover -s scripts` 运行发版脚本的回归测试。
 
 本地试用时，将压缩包解到运行 Collie 的电脑上的 `COLLIE_HOME/ext/<扩展ID>/pkg/<版本>/`，让清单直接位于该目录内。在 Collie「接入」中打开扩展后参照配置说明进行配对。
