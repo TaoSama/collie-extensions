@@ -78,6 +78,12 @@ class UpdateMarketTest(unittest.TestCase):
             update_market(self.root, self.candidate, "owner/market", ["first", "second"])
         self.assertEqual(self.index.read_text(encoding="utf-8"), self.prior)
 
+    def test_rejects_stale_selected_entry_even_when_it_matches_the_index(self):
+        self.candidate.write_text(self.prior, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "current manifest for first"):
+            update_market(self.root, self.candidate, "owner/market", ["first"])
+        self.assertEqual(self.index.read_text(encoding="utf-8"), self.prior)
+
     @patch("update_market.subprocess.check_output")
     def test_stale_candidate_preserves_other_published_entries(self, release_view):
         current = json.loads(self.prior)

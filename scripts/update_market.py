@@ -35,12 +35,12 @@ def update_market(root, candidate_path, repo, selected):
         if ext_id not in proposed:
             raise ValueError(f"Generated index is missing {ext_id}")
         entry = proposed[ext_id]
-        if entries.get(ext_id) == entry:
-            continue
         manifest_path = root / "extensions" / ext_id / "collie-extension.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if (manifest["id"], manifest["version"]) != (ext_id, entry["version"]):
             raise ValueError(f"Generated index does not match the current manifest for {ext_id}")
+        if entries.get(ext_id) == entry:
+            continue
         if "package" in entry:
             verify_release(repo, entry["package"])
         entries[ext_id] = entry
