@@ -66,6 +66,7 @@ func (g *githubInbox) importIssue(ctx context.Context, ref githubIssueRef) error
 	return g.saveIssue(item, account.Login, client.source, now)
 }
 
+// saveIssue requires g.mu.
 func (g *githubInbox) saveIssue(item githubItem, login, source string, now time.Time) error {
 	next := g.snapshot
 	if !strings.EqualFold(next.Login, login) {

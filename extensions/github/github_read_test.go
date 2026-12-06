@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -101,13 +102,14 @@ func TestGitHubSyntheticReadBackUsesUnreadNotice(t *testing.T) {
 
 func TestGitHubReadBackGuardsSourceVersionAndKeepsLocalRead(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	g, err := newGitHubInbox(t.TempDir(), githubOptions{})
+	dir := t.TempDir()
+	g, err := newGitHubInbox(dir, githubOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	snapshot := githubSnapshot{Login: "owner", At: now}
 	req := githubReadRequest{Login: snapshot.Login}
-	for _, id := range []string{"1", "2", "3", "4", "5"} {
+	for _, id := range []string{"1", "2", "3", "4", "5", "6"} {
 		snapshot.Items = append(snapshot.Items, githubItem{
 			ID: id, Repo: "owner/repo", Version: "v1", Unread: true,
 			Notice: &githubNotice{ID: id, UpdatedAt: now, Unread: true},
@@ -117,17 +119,21 @@ func TestGitHubReadBackGuardsSourceVersionAndKeepsLocalRead(t *testing.T) {
 	if err := g.saveSync(snapshot); err != nil {
 		t.Fatal(err)
 	}
-	got, err := g.read(req)
-	if err != nil || got.Read != 5 || len(got.ReadBack) != 5 {
-		t.Fatalf("read: %+v, %v", got, err)
+	// A separate local read gets no host write request.
+	readRPC[githubReadResult](t, g, "connector.inbox.items.read", githubReadRequest{Login: req.Login, Items: req.Items[5:]})
+	req.Items = req.Items[:5]
+	got := readRPC[githubReadResult](t, g, "connector.inbox.items.read", req)
+	if got.Read != 5 || len(got.ReadBack) != 5 {
+		t.Fatalf("read: %+v", got)
 	}
 	var requests []string
+	var fourthAttempts int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r.Method+" "+r.URL.Path)
 		switch r.Method + " " + r.URL.Path {
 		case "GET /user":
 			fmt.Fprint(w, `{"login":"owner"}`)
-		case "GET /notifications/threads/1", "GET /notifications/threads/4":
+		case "GET /notifications/threads/1", "GET /notifications/threads/4", "GET /notifications/threads/5":
 			fmt.Fprintf(w, `{"unread":true,"updated_at":%q}`, now.Format(time.RFC3339))
 		case "GET /notifications/threads/2":
 			fmt.Fprintf(w, `{"unread":true,"updated_at":%q}`, now.Add(time.Second).Format(time.RFC3339))
@@ -140,21 +146,29 @@ func TestGitHubReadBackGuardsSourceVersionAndKeepsLocalRead(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusResetContent)
 		case "PATCH /notifications/threads/4":
-			w.WriteHeader(http.StatusForbidden)
+			fourthAttempts++
+			if fourthAttempts == 1 {
+				w.WriteHeader(http.StatusForbidden)
+			} else {
+				w.WriteHeader(http.StatusResetContent)
+			}
+		case "PATCH /notifications/threads/5":
+			w.WriteHeader(http.StatusResetContent)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer srv.Close()
-	g.client = func(context.Context) (*githubClient, error) {
+	client := func(context.Context) (*githubClient, error) {
 		return &githubClient{base: srv.URL, http: srv.Client()}, nil
 	}
-	result, err := g.markReadBack(t.Context(), githubReadRequest{Login: req.Login, Items: got.ReadBack})
-	if err != nil || !reflect.DeepEqual(result, githubReadBackResult{
-		Marked: []string{"1"}, Failed: map[string]string{"4": "GitHub 返回 403", "5": "GitHub 返回 403"}, Stopped: true,
+	g.client = client
+	result := readRPC[githubReadBackResult](t, g, "connector.read.mark", githubReadRequest{Login: req.Login, Items: got.ReadBack[:4]})
+	if !reflect.DeepEqual(result, githubReadBackResult{
+		Marked: []string{"1"}, Failed: map[string]string{"4": "GitHub 返回 403"}, Stopped: true,
 	}) {
-		t.Fatalf("read back: %+v, %v", result, err)
+		t.Fatalf("first host batch: %+v", result)
 	}
 	if len(requests) != 7 || requests[len(requests)-1] != "PATCH /notifications/threads/4" {
 		t.Fatalf("unexpected requests: %v", requests)
@@ -162,9 +176,40 @@ func TestGitHubReadBackGuardsSourceVersionAndKeepsLocalRead(t *testing.T) {
 	if err := g.saveSync(snapshot); err != nil {
 		t.Fatal(err)
 	}
+	g, err = newGitHubInbox(dir, githubOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.client = client
 	if slices.ContainsFunc(g.view().Items, func(item githubItemView) bool { return item.Unread }) {
 		t.Fatal("sync regressed local same-version read after remote failure")
 	}
+	// A later read of another item should return both outstanding writes.
+	req.Items = []githubReadItem{{ID: "missing", Version: "v1"}}
+	got = readRPC[githubReadResult](t, g, "connector.inbox.items.read", req)
+	if len(got.ReadBack) != 2 || got.ReadBack[0].ID != "4" || got.ReadBack[1].ID != "5" {
+		t.Fatalf("read after restart should retry 4 and 5: %+v", got)
+	}
+	result = readRPC[githubReadBackResult](t, g, "connector.read.mark", githubReadRequest{Login: req.Login, Items: got.ReadBack})
+	if !slices.Equal(result.Marked, []string{"4", "5"}) || len(result.Failed) != 0 || result.Stopped {
+		t.Fatalf("retry: %+v", result)
+	}
+	if got := readRPC[githubReadResult](t, g, "connector.inbox.items.read", req); len(got.ReadBack) != 0 {
+		t.Fatalf("completed batch was offered again: %+v", got)
+	}
+}
+
+func readRPC[T any](t *testing.T, g *githubInbox, method string, req githubReadRequest) T {
+	t.Helper()
+	params, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, rpcErr := g.handle(t.Context(), frame{Method: method, Params: params})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	return result.(T)
 }
 
 func TestGitHubSyntheticReadStateTracksNewNotice(t *testing.T) {
@@ -247,9 +292,9 @@ func TestGitHubReadBackRetriesAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := githubReadRequest{Login: "owner", Items: []githubReadItem{{ID: item.ID, Version: item.Version}}}
-	got, err := g.read(req)
-	if err != nil || len(got.ReadBack) != 1 {
-		t.Fatalf("local read: %+v, %v", got, err)
+	got := readRPC[githubReadResult](t, g, "connector.inbox.items.read", req)
+	if len(got.ReadBack) != 1 {
+		t.Fatalf("local read: %+v", got)
 	}
 	req.Items = got.ReadBack
 	var attempts int
@@ -288,9 +333,9 @@ func TestGitHubReadBackRetriesAfterRestart(t *testing.T) {
 		return &githubClient{base: srv.URL, http: srv.Client()}, nil
 	}
 	g.client = client
-	result, err := g.markReadBack(t.Context(), req)
-	if err != nil || result.Failed[item.ID] != "GitHub 返回 403" {
-		t.Fatalf("first read back: %+v, %v", result, err)
+	result := readRPC[githubReadBackResult](t, g, "connector.read.mark", req)
+	if result.Failed[item.ID] != "GitHub 返回 403" {
+		t.Fatalf("first read back: %+v", result)
 	}
 	g, err = newGitHubInbox(dir, opts)
 	if err != nil {
@@ -309,9 +354,9 @@ func TestGitHubReadBackRetriesAfterRestart(t *testing.T) {
 	if err != nil || got.Read != 0 || len(got.ReadBack) != 1 {
 		t.Fatalf("read after restart: %+v, %v", got, err)
 	}
-	result, err = g.markReadBack(t.Context(), githubReadRequest{Login: req.Login, Items: got.ReadBack})
-	if err != nil || !slices.Equal(result.Marked, []string{item.ID}) {
-		t.Fatalf("retry: %+v, %v", result, err)
+	result = readRPC[githubReadBackResult](t, g, "connector.read.mark", githubReadRequest{Login: req.Login, Items: got.ReadBack})
+	if !slices.Equal(result.Marked, []string{item.ID}) {
+		t.Fatalf("retry: %+v", result)
 	}
 	g, err = newGitHubInbox(dir, opts)
 	if err != nil {
@@ -323,5 +368,57 @@ func TestGitHubReadBackRetriesAfterRestart(t *testing.T) {
 	}
 	if attempts != 2 {
 		t.Fatalf("PATCH attempts = %d, want 2 (initial failure and one successful retry)", attempts)
+	}
+}
+
+func TestGitHubSyntheticReadWithoutNoticeSurvivesRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		legacy     bool
+		noticeAge  time.Duration
+		wantUnread bool
+	}{
+		{"recorded without a notice", false, -time.Second, true},
+		{"legacy read with earlier notice", true, -time.Second, false},
+		{"legacy read with later notice", true, time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			g, err := newGitHubInbox(dir, githubOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := githubItem{ID: "owner/repo/pulls/1", Repo: "owner/repo", Version: "ci-v1", Kind: "ci", Unread: true}
+			snapshot := githubSnapshot{Login: "owner", At: time.Now().UTC(), Items: []githubItem{item}}
+			if tc.legacy {
+				snapshot.Read = map[string]githubRead{item.ID: {Version: item.Version, At: snapshot.At}}
+				if err := g.save(snapshot); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := g.saveSync(snapshot); err != nil {
+					t.Fatal(err)
+				}
+				req := githubReadRequest{Login: snapshot.Login, Items: []githubReadItem{{ID: item.ID, Version: item.Version}}}
+				if result, err := g.read(req); err != nil || result.Read != 1 || len(result.ReadBack) != 0 {
+					t.Fatalf("read without notice: %+v, %v", result, err)
+				}
+			}
+			g, err = newGitHubInbox(dir, githubOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if g.view().Items[0].Unread {
+				t.Fatal("restart changed the local read state")
+			}
+			item.Notice = &githubNotice{ID: "42", UpdatedAt: g.snapshot.Read[item.ID].At.Add(tc.noticeAge), Unread: true}
+			snapshot.Items[0] = item
+			if err := g.saveSync(snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if got := g.view().Items[0].Unread; got != tc.wantUnread {
+				t.Fatalf("unread = %v, want %v", got, tc.wantUnread)
+			}
+		})
 	}
 }

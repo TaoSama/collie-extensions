@@ -27,6 +27,7 @@ type githubRead struct {
 	At      time.Time           `json:"at"`
 	Notice  *githubNotice       `json:"notice,omitempty"`
 	Back    githubReadBackState `json:"back,omitempty"`
+	batch   uint64
 }
 
 type githubReadBackState string
@@ -85,7 +86,10 @@ func (g *githubInbox) read(req githubReadRequest) (githubReadResult, error) {
 	}
 	items := g.currentReadItems(now)
 	var result githubReadResult
+	var previouslyStaged []githubReadItem
 	staged := make(map[string]bool)
+	g.readBatch++
+	batch := g.readBatch
 	for _, ref := range req.Items {
 		item, ok := items[ref.ID]
 		if !ok || item.Version != ref.Version {
@@ -106,13 +110,21 @@ func (g *githubInbox) read(req githubReadRequest) (githubReadResult, error) {
 		}
 		if !staged[item.ID] && read.Back == "" && read.Notice.canReadBack() {
 			staged[item.ID] = true
-			result.ReadBack = append(result.ReadBack, read.ref(item.ID))
+			if read.batch == 0 {
+				read.batch = batch
+				next.Read[item.ID] = read
+				result.ReadBack = append(result.ReadBack, read.ref(item.ID))
+			} else {
+				previouslyStaged = append(previouslyStaged, read.ref(item.ID))
+			}
 		}
 	}
+	// Dispatch new work first so its batch is recorded even if the first write fails.
+	result.ReadBack = append(result.ReadBack, previouslyStaged...)
 	// The host checks write permissions before dispatching every read-back batch.
 	var retries []string
 	for id, read := range next.Read {
-		if read.Back == githubReadBackPending {
+		if read.Back == githubReadBackPending && read.Notice.canReadBack() {
 			retries = append(retries, id)
 		}
 	}
@@ -124,8 +136,8 @@ func (g *githubInbox) read(req githubReadRequest) (githubReadResult, error) {
 		if err := g.save(next); err != nil {
 			return githubReadResult{}, fmt.Errorf("未能标为已读：%w", err)
 		}
-		g.snapshot = next
 	}
+	g.snapshot = next
 	return result, nil
 }
 
@@ -170,6 +182,7 @@ func (g *githubInbox) updateReadBack(stamp githubAccountStamp, items []githubRea
 	next := g.snapshot
 	var changed map[string]githubRead
 	var matched []githubReadItem
+	batches := make(map[uint64]bool)
 	for _, ref := range items {
 		read := next.Read[ref.ID]
 		if !read.matches(ref) {
@@ -180,8 +193,22 @@ func (g *githubInbox) updateReadBack(stamp githubAccountStamp, items []githubRea
 			if changed == nil {
 				changed = maps.Clone(next.Read)
 			}
+			if state == githubReadBackPending && read.batch != 0 {
+				batches[read.batch] = true
+			}
 			read.Back = state
+			read.batch = 0
 			changed[ref.ID] = read
+		}
+	}
+	// Persist the rest of each batch before the host can stop dispatching it.
+	if len(batches) > 0 {
+		for id, read := range changed {
+			if read.Back == "" && batches[read.batch] {
+				read.Back = githubReadBackPending
+				read.batch = 0
+				changed[id] = read
+			}
 		}
 	}
 	if changed != nil {

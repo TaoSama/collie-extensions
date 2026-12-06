@@ -45,6 +45,7 @@ type githubInbox struct {
 	client            func(context.Context) (*githubClient, error)
 	mu                sync.Mutex
 	readBackMu        sync.Mutex
+	readBatch         uint64
 	accountGeneration uint64
 	snapshot          githubSnapshot
 	attempted         time.Time
@@ -214,6 +215,7 @@ func (s githubAccountStamp) accepts(g *githubInbox, login string) bool {
 		s.login == "" && s.generation+1 == g.accountGeneration && strings.EqualFold(login, g.snapshot.Login)
 }
 
+// saveSync requires g.mu.
 func (g *githubInbox) saveSync(next githubSnapshot) error {
 	next.Done = make(map[string]githubDone)
 	next.Read = make(map[string]githubRead)

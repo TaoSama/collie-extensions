@@ -97,6 +97,7 @@ func (h *githubHooks) lock(ctx context.Context) error {
 	}
 }
 
+// observeHookAccount requires g.mu.
 func (g *githubInbox) observeHookAccount(login string) {
 	if g.hooks == nil {
 		return

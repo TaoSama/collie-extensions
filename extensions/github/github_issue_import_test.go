@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,16 +11,21 @@ import (
 )
 
 func TestGitHubIssueImportSurvivesConcurrentSyncAndRedelivery(t *testing.T) {
-	for _, tc := range []struct{ name, initial, login string }{
-		{"first sync", "", "owner"},
-		{"same account", "owner", "owner"},
-		{"account switch", "owner", "another-account"},
+	for _, tc := range []struct {
+		name, initial, login string
+		unauthorized         bool
+	}{
+		{"first sync", "", "owner", false},
+		{"same account", "owner", "owner", false},
+		{"account switch", "owner", "another-account", false},
+		{"first sync switches account", "", "another-account", false},
+		{"switched account survives old sync error", "owner", "another-account", true},
 	} {
-		t.Run(tc.name, func(t *testing.T) { testGitHubConcurrentImport(t, tc.initial, tc.login) })
+		t.Run(tc.name, func(t *testing.T) { testGitHubConcurrentImport(t, tc.initial, tc.login, tc.unauthorized) })
 	}
 }
 
-func testGitHubConcurrentImport(t *testing.T, initial, login string) {
+func testGitHubConcurrentImport(t *testing.T, initial, login string, unauthorized bool) {
 	t.Helper()
 	ctx := t.Context()
 	created := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
@@ -41,6 +47,10 @@ func testGitHubConcurrentImport(t *testing.T, initial, login string) {
 			select {
 			case <-resume:
 			case <-r.Context().Done():
+				return
+			}
+			if unauthorized {
+				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
 			payload = `[]`
@@ -108,11 +118,20 @@ func testGitHubConcurrentImport(t *testing.T, initial, login string) {
 	if err := importIssue(inbox, issue); err != nil {
 		t.Fatal(err)
 	}
+	before := inbox.view()
 	close(resume)
-	if err := <-synced; err != nil {
+	err := <-synced
+	if unauthorized {
+		if !errors.Is(err, githubHTTPError(http.StatusUnauthorized)) {
+			t.Fatalf("old sync error: %v", err)
+		}
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	view := inbox.view()
+	if unauthorized && (view.Unlinked != before.Unlinked || view.Error != before.Error || view.Attempted != nil) {
+		t.Fatalf("old sync error changed the current account's status: %+v", view)
+	}
 	if view.Login != login || len(view.Items) != 1 || view.Count != 1 {
 		t.Fatalf("concurrent sync lost the new issue: %+v", view)
 	}
@@ -153,5 +172,77 @@ func testGitHubConcurrentImport(t *testing.T, initial, login string) {
 	view = inbox.view()
 	if len(view.Items) != 1 || view.Count != 1 || view.Items[0].Kind != "mention" {
 		t.Fatalf("notification did not take precedence over webhook: %+v", view)
+	}
+}
+
+func TestGitHubLateIssueImportCannotReplaceNewAccount(t *testing.T) {
+	started, resume := make(chan struct{}), make(chan struct{})
+	created := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload string
+		switch r.URL.Path {
+		case "/user":
+			if r.Header.Get("Authorization") == "Bearer import" {
+				payload = `{"login":"owner"}`
+			} else {
+				payload = `{"login":"another-account"}`
+			}
+		case "/repos/org/repo/issues/7":
+			close(started)
+			select {
+			case <-resume:
+			case <-r.Context().Done():
+				return
+			}
+			payload = fmt.Sprintf(`{"number":7,"html_url":"https://github.com/org/repo/issues/7","state":"open","created_at":%q}`, created)
+		case "/notifications":
+			payload = `[]`
+		case "/search/issues":
+			payload = `{"items":[]}`
+		default:
+			t.Errorf("unexpected GitHub request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if _, err := fmt.Fprint(w, payload); err != nil {
+			t.Errorf("write response: %v", err)
+		}
+	}))
+	defer mock.Close()
+	inbox, err := newGitHubInbox(t.TempDir(), githubOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.saveSync(githubSnapshot{Login: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	type importContextKey struct{}
+	inbox.client = func(ctx context.Context) (*githubClient, error) {
+		token := "poll"
+		if ctx.Value(importContextKey{}) != nil {
+			token = "import"
+		}
+		return &githubClient{base: mock.URL, http: mock.Client(), token: token, source: "gh"}, nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	imported := make(chan error, 1)
+	go func() {
+		imported <- inbox.importIssue(context.WithValue(ctx, importContextKey{}, true), githubIssueRef{Repo: "org/repo", Number: 7})
+	}()
+	select {
+	case <-started:
+	case err := <-imported:
+		t.Fatalf("import ended before reading the issue: %v", err)
+	}
+	if err := inbox.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(resume)
+	if err := <-imported; !errors.Is(err, errGitHubAccountChanged) {
+		t.Fatalf("late import: %v", err)
+	}
+	if view := inbox.view(); view.Login != "another-account" || len(view.Items) != 0 {
+		t.Fatalf("late import changed the current account: %+v", view)
 	}
 }
