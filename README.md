@@ -59,7 +59,7 @@ python3 scripts/package.py --output dist
 
 1. 递增本次发布扩展的清单版本，提交并推送源码。从这个固定提交构建本次发布的包，记录完整提交 SHA，并用 `sha256sum -c` 校验生成的附件。
 2. 按生成索引中的标签和文件名发布每个扩展的 Release。把固定的源码提交 SHA 传给 `gh release create --target`，并随 Release 上传压缩包和对应的 `.sha256` 文件。
-3. 在待提交索引的工作树执行 `python3 scripts/update_market.py --index dist/collie-marketplace.json --repo OWNER/REPO`。脚本核对变化条目的清单版本和已发布附件的文件名、大小及 SHA-256。全部通过后，一次更新根目录索引，再提交并推送索引。
+3. 在已同步主干的发布工作树执行 `python3 scripts/update_market.py --index dist/collie-marketplace.json --repo OWNER/REPO --extension EXT_ID`。为本次发布的每个扩展指定一次 `--extension`，脚本核对这些条目的清单版本和已发布附件的文件名、大小及 SHA-256。全部通过后，将这些条目合并到工作树的根目录索引，再提交并推送索引。
 
 开发检查可用 `python3 -m unittest discover -s scripts` 运行发版脚本的回归测试。
 

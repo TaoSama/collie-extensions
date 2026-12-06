@@ -47,8 +47,8 @@ class UpdateMarketTest(unittest.TestCase):
     @patch("update_market.subprocess.check_output")
     def test_publishes_index_after_verifying_every_release(self, release_view):
         release_view.side_effect = [self.release("first"), self.release("second")]
-        update_market(self.root, self.candidate, "owner/market")
-        self.assertEqual(self.index.read_text(encoding="utf-8"), self.proposed)
+        update_market(self.root, self.candidate, "owner/market", ["first", "second"])
+        self.assertEqual(json.loads(self.index.read_text(encoding="utf-8")), json.loads(self.proposed))
         self.assertEqual([call.args[0][3] for call in release_view.call_args_list],
                          ["first-v1.0.1", "second-v1.0.1"])
 
@@ -66,7 +66,7 @@ class UpdateMarketTest(unittest.TestCase):
             with self.subTest(release=release):
                 release_view.side_effect = [self.release("first"), json.dumps(release)]
                 with self.assertRaisesRegex(ValueError, "second-v1.0.1"):
-                    update_market(self.root, self.candidate, "owner/market")
+                    update_market(self.root, self.candidate, "owner/market", ["first", "second"])
                 self.assertEqual(self.index.read_text(encoding="utf-8"), self.prior)
 
     @patch("update_market.subprocess.check_output")
@@ -75,5 +75,26 @@ class UpdateMarketTest(unittest.TestCase):
         manifest.write_text('{"id":"second","version":"1.0.2"}', encoding="utf-8")
         release_view.return_value = self.release("first")
         with self.assertRaisesRegex(ValueError, "current manifest for second"):
-            update_market(self.root, self.candidate, "owner/market")
+            update_market(self.root, self.candidate, "owner/market", ["first", "second"])
+        self.assertEqual(self.index.read_text(encoding="utf-8"), self.prior)
+
+    @patch("update_market.subprocess.check_output")
+    def test_stale_candidate_preserves_other_published_entries(self, release_view):
+        current = json.loads(self.prior)
+        recent = {"id": "recent", "version": "2.0.0"}
+        current["extensions"][1]["version"] = "1.0.2"
+        current["extensions"].append(recent)
+        self.index.write_text(json.dumps(current), encoding="utf-8")
+        release_view.return_value = self.release("first")
+        update_market(self.root, self.candidate, "owner/market", ["first"])
+        self.assertEqual(json.loads(self.index.read_text(encoding="utf-8"))["extensions"], [
+            json.loads(self.proposed)["extensions"][0],
+            recent,
+            current["extensions"][1],
+        ])
+        release_view.assert_called_once()
+
+    def test_rejects_a_missing_selected_extension(self):
+        with self.assertRaisesRegex(ValueError, "missing absent"):
+            update_market(self.root, self.candidate, "owner/market", ["absent"])
         self.assertEqual(self.index.read_text(encoding="utf-8"), self.prior)
