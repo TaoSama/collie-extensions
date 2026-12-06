@@ -21,6 +21,9 @@ func (o githubOptions) acceptsIssue(ref githubIssueRef) bool {
 }
 
 func (g *githubInbox) importIssue(ctx context.Context, ref githubIssueRef) error {
+	g.mu.Lock()
+	stamp := g.accountStamp()
+	g.mu.Unlock()
 	client, err := g.connect(ctx)
 	if err != nil {
 		return err
@@ -55,22 +58,24 @@ func (g *githubInbox) importIssue(ctx context.Context, ref githubIssueRef) error
 	if issue.State == "closed" {
 		item.Why = "这条事项已关闭"
 	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !stamp.accepts(g, account.Login) {
+		return errGitHubAccountChanged
+	}
 	return g.saveIssue(item, account.Login, client.source, now)
 }
 
 func (g *githubInbox) saveIssue(item githubItem, login, source string, now time.Time) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
 	next := g.snapshot
 	if !strings.EqualFold(next.Login, login) {
 		next = githubSnapshot{Login: login, Source: source, Done: make(map[string]githubDone), Read: make(map[string]githubRead)}
 	}
 	next.Issues = retainedGitHubIssues(next.Issues, now)
 	next.Issues[strings.ToLower(item.ID)] = item
-	if err := g.save(next); err != nil {
+	if err := g.saveAccountSnapshot(next); err != nil {
 		return fmt.Errorf("保存 GitHub 收件箱：%w", err)
 	}
-	g.snapshot = next
 	return nil
 }
 

@@ -101,8 +101,6 @@ func (g *githubInbox) observeHookAccount(login string) {
 	if g.hooks == nil {
 		return
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
 	if !g.unlinked && strings.EqualFold(g.hookAccount, login) {
 		return
 	}

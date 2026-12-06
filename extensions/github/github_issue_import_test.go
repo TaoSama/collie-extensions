@@ -10,6 +10,17 @@ import (
 )
 
 func TestGitHubIssueImportSurvivesConcurrentSyncAndRedelivery(t *testing.T) {
+	for _, tc := range []struct{ name, initial, login string }{
+		{"first sync", "", "owner"},
+		{"same account", "owner", "owner"},
+		{"account switch", "owner", "another-account"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testGitHubConcurrentImport(t, tc.initial, tc.login) })
+	}
+}
+
+func testGitHubConcurrentImport(t *testing.T, initial, login string) {
+	t.Helper()
 	ctx := t.Context()
 	created := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	started, resume := make(chan struct{}), make(chan struct{})
@@ -20,7 +31,11 @@ func TestGitHubIssueImportSurvivesConcurrentSyncAndRedelivery(t *testing.T) {
 		var payload string
 		switch r.URL.Path {
 		case "/user":
-			payload = `{"login":"owner"}`
+			account := "owner"
+			if r.Header.Get("Authorization") == "Bearer import" {
+				account = login
+			}
+			payload = fmt.Sprintf(`{"login":%q}`, account)
 		case "/notifications":
 			close(started)
 			select {
@@ -61,9 +76,20 @@ func TestGitHubIssueImportSurvivesConcurrentSyncAndRedelivery(t *testing.T) {
 		return inbox
 	}
 	inbox := open()
+	type importContextKey struct{}
+	inbox.client = func(ctx context.Context) (*githubClient, error) {
+		token := "poll"
+		if ctx.Value(importContextKey{}) != nil {
+			token = "import"
+		}
+		return &githubClient{base: mock.URL, http: mock.Client(), token: token, source: "gh"}, nil
+	}
+	if err := inbox.saveSync(githubSnapshot{Login: initial}); err != nil {
+		t.Fatal(err)
+	}
 	importIssue := func(g *githubInbox, params string) *rpcError {
 		t.Helper()
-		_, err := g.handle(ctx, frame{Method: "connector.inbox.github.import_issue", Params: []byte(params)})
+		_, err := g.handle(context.WithValue(ctx, importContextKey{}, true), frame{Method: "connector.inbox.github.import_issue", Params: []byte(params)})
 		return err
 	}
 	if err := importIssue(inbox, `{"repo":"other/repo","number":7}`); err == nil || err.Code != "invalid_params" {
@@ -87,12 +113,18 @@ func TestGitHubIssueImportSurvivesConcurrentSyncAndRedelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := inbox.view()
-	if len(view.Items) != 1 || view.Count != 1 {
+	if view.Login != login || len(view.Items) != 1 || view.Count != 1 {
 		t.Fatalf("concurrent sync lost the new issue: %+v", view)
 	}
 	row := view.Items[0]
 	if row.ID != "Org/Repo/issues/7" || row.Actor != "alice" || row.Kind != "new_issue" || !row.At.Equal(created) {
 		t.Fatalf("wrong issue data: %+v", row)
+	}
+	if login != "owner" {
+		if persisted := open().view(); persisted.Login != login || len(persisted.Items) != 1 {
+			t.Fatalf("the current account and issue must survive restart: %+v", persisted)
+		}
+		return
 	}
 	if err := inbox.mark(row.ID, "owner", row.Version, true); err != nil {
 		t.Fatal(err)

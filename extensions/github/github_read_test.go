@@ -166,3 +166,162 @@ func TestGitHubReadBackGuardsSourceVersionAndKeepsLocalRead(t *testing.T) {
 		t.Fatal("sync regressed local same-version read after remote failure")
 	}
 }
+
+func TestGitHubSyntheticReadStateTracksNewNotice(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, kind := range []string{"ci", "new_issue"} {
+		t.Run(kind, func(t *testing.T) {
+			g, err := newGitHubInbox(t.TempDir(), githubOptions{CI: true, NewIssues: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := githubItem{ID: "owner/repo/issues/1", Repo: "owner/repo", Kind: kind, Version: "created", At: now, NeedsMe: true, Unread: true}
+			if kind == "new_issue" {
+				if err := g.saveIssue(item, "owner", "gh", now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			syncNotice := func(notice *githubNotice) githubItemView {
+				t.Helper()
+				row := item
+				row.Notice = notice
+				if kind == "ci" {
+					items := map[string]githubItem{item.ID: row}
+					githubApplyChecks(item, githubSubject{}, []githubCheck{{Tone: "bad", At: now}}, g.settings, items)
+					row = items[item.ID]
+				} else {
+					row.NeedsMe = false
+				}
+				if err := g.saveSync(githubSnapshot{Login: "owner", At: now, Items: []githubItem{row}}); err != nil {
+					t.Fatal(err)
+				}
+				return g.view().Items[0]
+			}
+			notice := &githubNotice{ID: "42", UpdatedAt: now, Unread: true}
+			row := syncNotice(notice)
+			req := githubReadRequest{Login: "owner", Items: []githubReadItem{{ID: row.ID, Version: row.Version}}}
+			if got, err := g.read(req); err != nil || got.Read != 1 {
+				t.Fatalf("read: %+v, %v", got, err)
+			}
+			if syncNotice(notice).Unread {
+				t.Fatal("same notice became unread")
+			}
+			newNotice := &githubNotice{ID: notice.ID, UpdatedAt: now.Add(time.Second), Unread: true}
+			row = syncNotice(newNotice)
+			if !row.Unread || row.Version != req.Items[0].Version {
+				t.Fatalf("new notice on same synthetic version: %+v", row)
+			}
+			if got, err := g.read(req); err != nil || got.Read != 1 {
+				t.Fatalf("read new notice: %+v, %v", got, err)
+			}
+			if syncNotice(newNotice).Unread {
+				t.Fatal("same new notice became unread")
+			}
+			if err := g.mark(row.ID, "owner", row.Version, true); err != nil {
+				t.Fatal(err)
+			}
+			row = syncNotice(&githubNotice{ID: "43", UpdatedAt: newNotice.UpdatedAt, Unread: true})
+			if !row.Unread || row.DoneAt == nil {
+				t.Fatalf("new thread should be unread and preserve done state: %+v", row)
+			}
+		})
+	}
+}
+
+func TestGitHubReadBackRetriesAfterRestart(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	dir := t.TempDir()
+	opts := githubSettings(map[string]any{})
+	g, err := newGitHubInbox(dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := githubNotification{ID: "42", UpdatedAt: now, Unread: true}
+	n.Repository.FullName = "owner/repo"
+	n.Subject.Title, n.Subject.Type, n.Subject.URL = "Issue", "Issue", githubAPI+"/repos/owner/repo/issues/1"
+	item, ok := notificationItem(n, opts)
+	if !ok {
+		t.Fatal("test notification did not produce an item")
+	}
+	if err := g.saveSync(githubSnapshot{Login: "owner", At: now, Items: []githubItem{item}}); err != nil {
+		t.Fatal(err)
+	}
+	req := githubReadRequest{Login: "owner", Items: []githubReadItem{{ID: item.ID, Version: item.Version}}}
+	got, err := g.read(req)
+	if err != nil || len(got.ReadBack) != 1 {
+		t.Fatalf("local read: %+v, %v", got, err)
+	}
+	req.Items = got.ReadBack
+	var attempts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload string
+		switch r.Method + " " + r.URL.Path {
+		case "GET /user":
+			payload = `{"login":"owner"}`
+		case "GET /notifications":
+			payload = fmt.Sprintf(`[{"id":"42","updated_at":%q,"unread":true,"subject":{"title":"Issue","type":"Issue","url":"https://api.github.com/repos/owner/repo/issues/1"},"repository":{"full_name":"owner/repo"}}]`, now.Format(time.RFC3339))
+		case "GET /repos/owner/repo/issues/1":
+			payload = `{"state":"open"}`
+		case "GET /search/issues":
+			payload = `{"items":[]}`
+		case "GET /notifications/threads/42":
+			payload = fmt.Sprintf(`{"unread":true,"updated_at":%q}`, now.Format(time.RFC3339))
+		case "PATCH /notifications/threads/42":
+			attempts++
+			if attempts == 1 {
+				w.WriteHeader(http.StatusForbidden)
+			} else {
+				w.WriteHeader(http.StatusResetContent)
+			}
+			return
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if _, err := fmt.Fprint(w, payload); err != nil {
+			t.Errorf("write response: %v", err)
+		}
+	}))
+	defer srv.Close()
+	client := func(context.Context) (*githubClient, error) {
+		return &githubClient{base: srv.URL, http: srv.Client()}, nil
+	}
+	g.client = client
+	result, err := g.markReadBack(t.Context(), req)
+	if err != nil || result.Failed[item.ID] != "GitHub 返回 403" {
+		t.Fatalf("first read back: %+v, %v", result, err)
+	}
+	g, err = newGitHubInbox(dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.client = client
+	if err := g.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 || g.view().Items[0].Unread {
+		t.Fatalf("poll changed local read or wrote outside the host's read-back request: PATCH attempts = %d", attempts)
+	}
+	// The next local read returns the pending generation for the host to authorize again.
+	req.Items = []githubReadItem{{ID: item.ID, Version: item.Version}}
+	got, err = g.read(req)
+	if err != nil || got.Read != 0 || len(got.ReadBack) != 1 {
+		t.Fatalf("read after restart: %+v, %v", got, err)
+	}
+	result, err = g.markReadBack(t.Context(), githubReadRequest{Login: req.Login, Items: got.ReadBack})
+	if err != nil || !slices.Equal(result.Marked, []string{item.ID}) {
+		t.Fatalf("retry: %+v, %v", result, err)
+	}
+	g, err = newGitHubInbox(dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = g.read(req)
+	if err != nil || got.Read != 0 || len(got.ReadBack) != 0 || g.view().Items[0].Unread {
+		t.Fatalf("read after successful retry: %+v, %v", got, err)
+	}
+	if attempts != 2 {
+		t.Fatalf("PATCH attempts = %d, want 2 (initial failure and one successful retry)", attempts)
+	}
+}

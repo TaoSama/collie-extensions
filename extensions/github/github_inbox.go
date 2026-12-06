@@ -37,22 +37,24 @@ type githubSnapshot struct {
 }
 
 type githubInbox struct {
-	hooks       *githubHooks
-	hookWake    chan struct{}
-	rate        githubRateLimit
-	path        string
-	settings    githubOptions
-	client      func(context.Context) (*githubClient, error)
-	mu          sync.Mutex
-	snapshot    githubSnapshot
-	attempted   time.Time
-	problem     error
-	unlinked    bool
-	syncing     bool
-	hookAccount string
-	hookRefresh bool
-	hookLogin   string
-	hookProblem error
+	hooks             *githubHooks
+	hookWake          chan struct{}
+	rate              githubRateLimit
+	path              string
+	settings          githubOptions
+	client            func(context.Context) (*githubClient, error)
+	mu                sync.Mutex
+	readBackMu        sync.Mutex
+	accountGeneration uint64
+	snapshot          githubSnapshot
+	attempted         time.Time
+	problem           error
+	unlinked          bool
+	syncing           bool
+	hookAccount       string
+	hookRefresh       bool
+	hookLogin         string
+	hookProblem       error
 }
 
 func newGitHubInbox(dir string, settings githubOptions) (*githubInbox, error) {
@@ -123,11 +125,15 @@ func (g *githubInbox) sync(parent context.Context) (err error) {
 	}
 	g.syncing = true
 	previous := g.snapshot
+	stamp := g.accountStamp()
 	g.mu.Unlock()
 	defer func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.syncing = false
+		if stamp.generation != g.accountGeneration {
+			return
+		}
 		g.attempted = time.Now().UTC()
 		g.unlinked = errors.Is(err, errGitHubLogin) || errors.Is(err, githubHTTPError(http.StatusUnauthorized))
 		g.problem = err
@@ -143,7 +149,13 @@ func (g *githubInbox) sync(parent context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	g.mu.Lock()
+	if !stamp.accepts(g, user.Login) {
+		g.mu.Unlock()
+		return nil
+	}
 	g.observeHookAccount(user.Login)
+	g.mu.Unlock()
 	if !strings.EqualFold(user.Login, previous.Login) {
 		previous = githubSnapshot{}
 	}
@@ -152,7 +164,15 @@ func (g *githubInbox) sync(parent context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := g.saveSync(githubSnapshot{Login: user.Login, Source: client.source, At: now, Items: items}); err != nil {
+	g.mu.Lock()
+	if !stamp.accepts(g, user.Login) {
+		g.mu.Unlock()
+		return nil
+	}
+	err = g.saveSync(githubSnapshot{Login: user.Login, Source: client.source, At: now, Items: items})
+	stamp = g.accountStamp()
+	g.mu.Unlock()
+	if err != nil {
 		return fmt.Errorf("保存 GitHub 收件箱：%w", err)
 	}
 	return nil
@@ -180,9 +200,21 @@ func (g *githubInbox) loadSnapshot(raw []byte) error {
 	return g.save(g.snapshot)
 }
 
+type githubAccountStamp struct {
+	login      string
+	generation uint64
+}
+
+func (g *githubInbox) accountStamp() githubAccountStamp {
+	return githubAccountStamp{g.snapshot.Login, g.accountGeneration}
+}
+
+func (s githubAccountStamp) accepts(g *githubInbox, login string) bool {
+	return s.generation == g.accountGeneration ||
+		s.login == "" && s.generation+1 == g.accountGeneration && strings.EqualFold(login, g.snapshot.Login)
+}
+
 func (g *githubInbox) saveSync(next githubSnapshot) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
 	next.Done = make(map[string]githubDone)
 	next.Read = make(map[string]githubRead)
 	if strings.EqualFold(next.Login, g.snapshot.Login) {
@@ -204,8 +236,15 @@ func (g *githubInbox) saveSync(next githubSnapshot) error {
 			}
 		}
 	}
+	return g.saveAccountSnapshot(next)
+}
+
+func (g *githubInbox) saveAccountSnapshot(next githubSnapshot) error {
 	if err := g.save(next); err != nil {
 		return err
+	}
+	if !strings.EqualFold(g.snapshot.Login, next.Login) {
+		g.accountGeneration++
 	}
 	g.snapshot = next
 	return nil
@@ -289,7 +328,7 @@ func (g *githubInbox) view() githubInboxView {
 			continue
 		}
 		item.NeedsMe = item.NeedsMe && opts.needs(item.Kind)
-		item.Unread = item.Unread && g.snapshot.Read[item.ID].Version != item.Version
+		item.Unread = item.Unread && !g.snapshot.Read[item.ID].covers(item)
 		row := githubItemView{githubItem: item, CanReadBack: item.Notice.canReadBack()}
 		if done, ok := g.snapshot.Done[item.ID]; ok && done.Item.Version == item.Version && now.Sub(done.At) <= githubRetention {
 			row.DoneAt = &done.At
@@ -367,7 +406,7 @@ func (g *githubInbox) itemClient(ctx context.Context, id, expectedLogin string) 
 		var account githubUser
 		account, err = githubAccount(ctx, client)
 		if err == nil && !strings.EqualFold(login, account.Login) {
-			err = errors.New("GitHub 账号已变更，请先同步")
+			err = errGitHubAccountChanged
 		}
 	}
 	return it, client, login, err

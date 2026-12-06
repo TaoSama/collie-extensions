@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -22,14 +23,40 @@ func (n *githubNotice) canReadBack() bool {
 }
 
 type githubRead struct {
-	Version string    `json:"version"`
-	At      time.Time `json:"at"`
+	Version string              `json:"version"`
+	At      time.Time           `json:"at"`
+	Notice  *githubNotice       `json:"notice,omitempty"`
+	Back    githubReadBackState `json:"back,omitempty"`
 }
+
+type githubReadBackState string
+
+const (
+	githubReadBackPending githubReadBackState = "pending"
+	githubReadBackDone    githubReadBackState = "done"
+)
+
+func (r githubRead) covers(item githubItem) bool {
+	if r.Version != item.Version || r.Version == "" {
+		return false
+	}
+	if !item.Notice.canReadBack() {
+		return true
+	}
+	if r.Notice == nil {
+		// Older snapshots only recorded when the item was read.
+		return !item.Notice.UpdatedAt.After(r.At)
+	}
+	return r.Notice.ID == item.Notice.ID && r.Notice.UpdatedAt.Equal(item.Notice.UpdatedAt)
+}
+
+var errGitHubAccountChanged = errors.New("GitHub 账号已变更，请先同步")
 
 type githubReadItem struct {
 	ID       string     `json:"id"`
 	Version  string     `json:"version"`
 	NoticeAt *time.Time `json:"notice_at,omitempty"`
+	noticeID string
 }
 
 type githubReadRequest struct {
@@ -47,7 +74,7 @@ func (g *githubInbox) read(req githubReadRequest) (githubReadResult, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if req.Login == "" || !strings.EqualFold(req.Login, g.snapshot.Login) {
-		return githubReadResult{}, errors.New("GitHub 账号已变更，请先同步")
+		return githubReadResult{}, errGitHubAccountChanged
 	}
 
 	now := time.Now().UTC()
@@ -58,22 +85,40 @@ func (g *githubInbox) read(req githubReadRequest) (githubReadResult, error) {
 	}
 	items := g.currentReadItems(now)
 	var result githubReadResult
+	staged := make(map[string]bool)
 	for _, ref := range req.Items {
 		item, ok := items[ref.ID]
 		if !ok || item.Version != ref.Version {
 			result.Stale = append(result.Stale, ref.ID)
 			continue
 		}
-		if !item.Unread || next.Read[item.ID].Version == item.Version {
+		if !item.Unread {
 			continue
 		}
-		next.Read[item.ID] = githubRead{Version: item.Version, At: now}
-		result.Read++
-		if item.Notice.canReadBack() {
-			at := item.Notice.UpdatedAt
-			ref.NoticeAt = &at
-			result.ReadBack = append(result.ReadBack, ref)
+		read := next.Read[item.ID]
+		if !read.covers(item) {
+			read = githubRead{Version: item.Version, At: now, Notice: &githubNotice{}}
+			if item.Notice.canReadBack() {
+				read.Notice = item.Notice
+			}
+			next.Read[item.ID] = read
+			result.Read++
 		}
+		if !staged[item.ID] && read.Back == "" && read.Notice.canReadBack() {
+			staged[item.ID] = true
+			result.ReadBack = append(result.ReadBack, read.ref(item.ID))
+		}
+	}
+	// The host checks write permissions before dispatching every read-back batch.
+	var retries []string
+	for id, read := range next.Read {
+		if read.Back == githubReadBackPending {
+			retries = append(retries, id)
+		}
+	}
+	slices.Sort(retries)
+	for _, id := range retries {
+		result.ReadBack = append(result.ReadBack, next.Read[id].ref(id))
 	}
 	if result.Read > 0 {
 		if err := g.save(next); err != nil {
@@ -95,17 +140,58 @@ func (g *githubInbox) currentReadItems(now time.Time) map[string]githubItem {
 	return items
 }
 
-func (g *githubInbox) readBackNotice(login string, ref githubReadItem) *githubNotice {
+func (r githubRead) ref(id string) githubReadItem {
+	at := r.Notice.UpdatedAt
+	return githubReadItem{ID: id, Version: r.Version, noticeID: r.Notice.ID, NoticeAt: &at}
+}
+
+func (r githubRead) matches(ref githubReadItem) bool {
+	return r.Back != githubReadBackDone && r.Notice.canReadBack() && r.Version == ref.Version &&
+		ref.NoticeAt != nil && r.Notice.UpdatedAt.Equal(*ref.NoticeAt) &&
+		(ref.noticeID == "" || r.Notice.ID == ref.noticeID)
+}
+
+func (g *githubInbox) pendingNotice(stamp githubAccountStamp, ref githubReadItem) *githubNotice {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !strings.EqualFold(login, g.snapshot.Login) || g.snapshot.Read[ref.ID].Version != ref.Version {
+	read := g.snapshot.Read[ref.ID]
+	if stamp.generation != g.accountGeneration || read.Back != githubReadBackPending || !read.matches(ref) {
 		return nil
 	}
-	item := g.currentReadItems(time.Now())[ref.ID]
-	if item.Version != ref.Version || !item.Notice.canReadBack() || ref.NoticeAt == nil || !ref.NoticeAt.Equal(item.Notice.UpdatedAt) {
-		return nil
+	return read.Notice
+}
+
+func (g *githubInbox) updateReadBack(stamp githubAccountStamp, items []githubReadItem, state githubReadBackState) ([]githubReadItem, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if stamp.generation != g.accountGeneration {
+		return nil, errGitHubAccountChanged
 	}
-	return item.Notice
+	next := g.snapshot
+	var changed map[string]githubRead
+	var matched []githubReadItem
+	for _, ref := range items {
+		read := next.Read[ref.ID]
+		if !read.matches(ref) {
+			continue
+		}
+		matched = append(matched, read.ref(ref.ID))
+		if read.Back != state {
+			if changed == nil {
+				changed = maps.Clone(next.Read)
+			}
+			read.Back = state
+			changed[ref.ID] = read
+		}
+	}
+	if changed != nil {
+		next.Read = changed
+		if err := g.save(next); err != nil {
+			return nil, err
+		}
+		g.snapshot = next
+	}
+	return matched, nil
 }
 
 type githubReadBackResult struct {
@@ -115,6 +201,19 @@ type githubReadBackResult struct {
 }
 
 func (g *githubInbox) markReadBack(ctx context.Context, req githubReadRequest) (githubReadBackResult, error) {
+	g.readBackMu.Lock()
+	defer g.readBackMu.Unlock()
+
+	g.mu.Lock()
+	stamp := g.accountStamp()
+	g.mu.Unlock()
+	if !strings.EqualFold(req.Login, stamp.login) {
+		return githubReadBackResult{}, errGitHubAccountChanged
+	}
+	items, err := g.updateReadBack(stamp, req.Items, githubReadBackPending)
+	if err != nil || len(items) == 0 {
+		return githubReadBackResult{}, err
+	}
 	client, err := g.connect(ctx)
 	if err != nil {
 		return githubReadBackResult{}, err
@@ -124,37 +223,48 @@ func (g *githubInbox) markReadBack(ctx context.Context, req githubReadRequest) (
 		return githubReadBackResult{}, err
 	}
 	if !strings.EqualFold(req.Login, account.Login) {
-		return githubReadBackResult{}, errors.New("GitHub 账号已变更，请先同步")
+		return githubReadBackResult{}, errGitHubAccountChanged
 	}
+
 	result := githubReadBackResult{Failed: make(map[string]string)}
-	for i, ref := range req.Items {
-		notice := g.readBackNotice(req.Login, ref)
+	var finished []githubReadItem
+	for i, ref := range items {
+		notice := g.pendingNotice(stamp, ref)
 		if notice == nil {
 			continue
 		}
 		path := "/notifications/threads/" + url.PathEscape(notice.ID)
 		var current githubNotice
 		err := client.get(ctx, path, &current)
-		if err == nil {
-			latest := g.readBackNotice(req.Login, ref)
-			if !current.Unread || !current.UpdatedAt.Equal(notice.UpdatedAt) || latest == nil || latest.ID != notice.ID {
+		if err == nil && current.Unread && current.UpdatedAt.Equal(notice.UpdatedAt) {
+			if g.pendingNotice(stamp, ref) == nil {
 				continue
 			}
 			_, err = client.request(ctx, http.MethodPatch, path, nil, nil)
+			if err == nil {
+				result.Marked = append(result.Marked, ref.ID)
+			}
+		}
+		if err == nil || githubUnavailable(err) {
+			finished = append(finished, ref)
 		}
 		if err == nil {
-			result.Marked = append(result.Marked, ref.ID)
 			continue
 		}
 		result.Failed[ref.ID] = err.Error()
 		var status githubHTTPError
 		var limit *githubRateLimitError
 		if ctx.Err() != nil || errors.As(err, &limit) || errors.As(err, &status) && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
-			for _, rest := range req.Items[i+1:] {
+			for _, rest := range items[i+1:] {
 				result.Failed[rest.ID] = err.Error()
 			}
 			result.Stopped = true
 			break
+		}
+	}
+	if len(finished) > 0 {
+		if _, err := g.updateReadBack(stamp, finished, githubReadBackDone); err != nil {
+			return result, err
 		}
 	}
 	return result, nil
