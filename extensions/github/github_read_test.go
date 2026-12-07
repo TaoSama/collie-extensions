@@ -244,7 +244,10 @@ func TestGitHubSyntheticReadStateTracksNewNotice(t *testing.T) {
 			}
 			notice := &githubNotice{ID: "42", UpdatedAt: now, Unread: true}
 			row := syncNotice(notice)
-			req := githubReadRequest{Login: "owner", Items: []githubReadItem{{ID: row.ID, Version: row.Version}}}
+			allow := true
+			req := githubReadRequest{Login: "owner", AllowBack: &allow, Items: []githubReadItem{{
+				ID: row.ID, Version: row.Version, ReadGeneration: row.ReadGeneration,
+			}}}
 			if got, err := g.read(req); err != nil || got.Read != 1 {
 				t.Fatalf("read: %+v, %v", got, err)
 			}
@@ -256,7 +259,20 @@ func TestGitHubSyntheticReadStateTracksNewNotice(t *testing.T) {
 			if !row.Unread || row.Version != req.Items[0].Version {
 				t.Fatalf("new notice on same synthetic version: %+v", row)
 			}
-			if got, err := g.read(req); err != nil || got.Read != 1 {
+			if got, err := g.read(req); err != nil || got.Read != 0 || len(got.ReadBack) != 0 || !slices.Equal(got.Stale, []string{row.ID}) {
+				t.Fatalf("old page confirmed a new notice: %+v, %v", got, err)
+			}
+			req.Items[0].ReadGeneration = ""
+			if got, err := g.read(req); err != nil || !slices.Equal(got.Stale, []string{row.ID}) {
+				t.Fatalf("page without a generation confirmed a notice: %+v, %v", got, err)
+			}
+			req.Items[0].ReadGeneration = row.ReadGeneration
+			row = syncNotice(&githubNotice{ID: "43", UpdatedAt: newNotice.UpdatedAt, Unread: true})
+			if got, err := g.read(req); err != nil || !slices.Equal(got.Stale, []string{row.ID}) {
+				t.Fatalf("old thread confirmed a new thread: %+v, %v", got, err)
+			}
+			row = syncNotice(newNotice)
+			if got, err := g.read(req); err != nil || got.Read != 1 || len(got.ReadBack) != 1 {
 				t.Fatalf("read new notice: %+v, %v", got, err)
 			}
 			if syncNotice(newNotice).Unread {

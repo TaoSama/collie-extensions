@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "github",
   "name": "GitHub",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态，发表评论或发给 Collie。",
   "icon": "icon.svg",
   "engines": {"collie_protocol": 1},
@@ -14,7 +14,7 @@
   },
   "requires": ["gh"],
   "contributes": {
-    "connector": {"id": "github", "capabilities": ["status", "inbox_items", "inbox_items_read", "managed_webhook", "github_issue_import"]}
+    "connector": {"id": "github", "capabilities": ["status", "inbox_items", "inbox_items_read", "inbox_items_read_replay", "managed_webhook", "github_issue_import"]}
   },
   "configuration": {
     "type": "object",

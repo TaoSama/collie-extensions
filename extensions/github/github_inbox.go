@@ -276,9 +276,10 @@ func githubAccount(ctx context.Context, client *githubClient) (githubUser, error
 
 type githubItemView struct {
 	githubItem
-	Notice      *githubNotice `json:"notice,omitempty"` // Shadow snapshot metadata.
-	CanReadBack bool          `json:"can_read_back,omitempty"`
-	DoneAt      *time.Time    `json:"done_at,omitempty"`
+	Notice         *githubNotice `json:"notice,omitempty"` // Shadow snapshot metadata.
+	ReadGeneration string        `json:"read_generation,omitempty"`
+	CanReadBack    bool          `json:"can_read_back,omitempty"`
+	DoneAt         *time.Time    `json:"done_at,omitempty"`
 }
 
 type githubInboxView struct {
@@ -331,7 +332,7 @@ func (g *githubInbox) view() githubInboxView {
 		}
 		item.NeedsMe = item.NeedsMe && opts.needs(item.Kind)
 		item.Unread = item.Unread && !g.snapshot.Read[item.ID].covers(item)
-		row := githubItemView{githubItem: item, CanReadBack: item.Notice.canReadBack()}
+		row := githubItemView{githubItem: item, ReadGeneration: item.Notice.readGeneration(), CanReadBack: item.Notice.canReadBack()}
 		if done, ok := g.snapshot.Done[item.ID]; ok && done.Item.Version == item.Version && now.Sub(done.At) <= githubRetention {
 			row.DoneAt = &done.At
 		} else if item.NeedsMe {

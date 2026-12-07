@@ -22,6 +22,13 @@ func (n *githubNotice) canReadBack() bool {
 	return n != nil && n.ID != "" && n.Unread
 }
 
+func (n *githubNotice) readGeneration() string {
+	if !n.canReadBack() {
+		return ""
+	}
+	return n.ID + "@" + n.UpdatedAt.UTC().Format(time.RFC3339Nano)
+}
+
 type githubRead struct {
 	Version string              `json:"version"`
 	At      time.Time           `json:"at"`
@@ -54,15 +61,16 @@ func (r githubRead) covers(item githubItem) bool {
 var errGitHubAccountChanged = errors.New("GitHub 账号已变更，请先同步")
 
 type githubReadItem struct {
-	ID       string     `json:"id"`
-	Version  string     `json:"version"`
-	NoticeAt *time.Time `json:"notice_at,omitempty"`
-	noticeID string
+	ID             string     `json:"id"`
+	Version        string     `json:"version"`
+	ReadGeneration string     `json:"read_generation,omitempty"`
+	NoticeAt       *time.Time `json:"notice_at,omitempty"`
 }
 
 type githubReadRequest struct {
-	Login string           `json:"login"`
-	Items []githubReadItem `json:"items"`
+	Login     string           `json:"login"`
+	Items     []githubReadItem `json:"items"`
+	AllowBack *bool            `json:"allow_read_back,omitempty"`
 }
 
 type githubReadResult struct {
@@ -92,7 +100,8 @@ func (g *githubInbox) read(req githubReadRequest) (githubReadResult, error) {
 	batch := g.readBatch
 	for _, ref := range req.Items {
 		item, ok := items[ref.ID]
-		if !ok || item.Version != ref.Version {
+		if !ok || item.Version != ref.Version ||
+			(req.AllowBack != nil || ref.ReadGeneration != "") && ref.ReadGeneration != item.Notice.readGeneration() {
 			result.Stale = append(result.Stale, ref.ID)
 			continue
 		}
@@ -104,11 +113,15 @@ func (g *githubInbox) read(req githubReadRequest) (githubReadResult, error) {
 			read = githubRead{Version: item.Version, At: now, Notice: &githubNotice{}}
 			if item.Notice.canReadBack() {
 				read.Notice = item.Notice
+				if req.AllowBack != nil && *req.AllowBack {
+					read.Back = githubReadBackPending
+					result.ReadBack = append(result.ReadBack, read.ref(item.ID))
+				}
 			}
 			next.Read[item.ID] = read
 			result.Read++
 		}
-		if !staged[item.ID] && read.Back == "" && read.Notice.canReadBack() {
+		if req.AllowBack == nil && !staged[item.ID] && read.Back == "" && read.Notice.canReadBack() {
 			staged[item.ID] = true
 			if read.batch == 0 {
 				read.batch = batch
@@ -119,18 +132,10 @@ func (g *githubInbox) read(req githubReadRequest) (githubReadResult, error) {
 			}
 		}
 	}
-	// Dispatch new work first so its batch is recorded even if the first write fails.
-	result.ReadBack = append(result.ReadBack, previouslyStaged...)
-	// The host checks write permissions before dispatching every read-back batch.
-	var retries []string
-	for id, read := range next.Read {
-		if read.Back == githubReadBackPending && read.Notice.canReadBack() {
-			retries = append(retries, id)
-		}
-	}
-	slices.Sort(retries)
-	for _, id := range retries {
-		result.ReadBack = append(result.ReadBack, next.Read[id].ref(id))
+	if req.AllowBack == nil {
+		// Older hosts first authorize a batch with connector.read.mark.
+		result.ReadBack = append(result.ReadBack, previouslyStaged...)
+		result.ReadBack = append(result.ReadBack, next.pendingReads()...)
 	}
 	if result.Read > 0 {
 		if err := g.save(next); err != nil {
@@ -154,13 +159,30 @@ func (g *githubInbox) currentReadItems(now time.Time) map[string]githubItem {
 
 func (r githubRead) ref(id string) githubReadItem {
 	at := r.Notice.UpdatedAt
-	return githubReadItem{ID: id, Version: r.Version, noticeID: r.Notice.ID, NoticeAt: &at}
+	return githubReadItem{ID: id, Version: r.Version, ReadGeneration: r.Notice.readGeneration(), NoticeAt: &at}
 }
 
 func (r githubRead) matches(ref githubReadItem) bool {
 	return r.Back != githubReadBackDone && r.Notice.canReadBack() && r.Version == ref.Version &&
 		ref.NoticeAt != nil && r.Notice.UpdatedAt.Equal(*ref.NoticeAt) &&
-		(ref.noticeID == "" || r.Notice.ID == ref.noticeID)
+		(ref.ReadGeneration == "" || r.Notice.readGeneration() == ref.ReadGeneration)
+}
+
+func (s githubSnapshot) pendingReads() []githubReadItem {
+	var refs []githubReadItem
+	for id, read := range s.Read {
+		if read.Back == githubReadBackPending && read.Notice.canReadBack() {
+			refs = append(refs, read.ref(id))
+		}
+	}
+	slices.SortFunc(refs, func(a, b githubReadItem) int { return strings.Compare(a.ID, b.ID) })
+	return refs
+}
+
+func (g *githubInbox) pendingReads() githubReadRequest {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return githubReadRequest{Login: g.snapshot.Login, Items: g.snapshot.pendingReads()}
 }
 
 func (g *githubInbox) pendingNotice(stamp githubAccountStamp, ref githubReadItem) *githubNotice {

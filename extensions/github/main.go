@@ -190,6 +190,8 @@ func (g *githubInbox) handle(ctx context.Context, req frame) (any, *rpcError) {
 		return map[string]bool{"ok": true}, nil
 	case "connector.inbox.items":
 		return g.view(), nil
+	case "connector.inbox.items.read_pending":
+		return g.pendingReads(), nil
 	case "connector.inbox.items.sync":
 		if err := g.sync(ctx); err != nil && ctx.Err() != nil {
 			return bad(err)
