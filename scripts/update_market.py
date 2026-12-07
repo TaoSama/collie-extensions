@@ -2,7 +2,9 @@
 """Update the market index after verifying the published Release assets."""
 
 import argparse
+import fcntl
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -31,6 +33,7 @@ def update_market(root, candidate_path, repo, selected):
     candidate = json.loads(candidate_path.read_text(encoding="utf-8"))
     entries = {entry["id"]: entry for entry in current["extensions"]}
     proposed = {entry["id"]: entry for entry in candidate["extensions"]}
+    manifests = {}
     for ext_id in selected:
         if ext_id not in proposed:
             raise ValueError(f"Generated index is missing {ext_id}")
@@ -39,18 +42,40 @@ def update_market(root, candidate_path, repo, selected):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if (manifest["id"], manifest["version"]) != (ext_id, entry["version"]):
             raise ValueError(f"Generated index does not match the current manifest for {ext_id}")
-        if entries.get(ext_id) == entry:
+        manifests[manifest_path] = manifest
+        prior = entries.get(ext_id)
+        if prior == entry:
             continue
+        if prior and prior["version"] == entry["version"] and any(
+            prior.get(field) != entry.get(field) for field in ("path", "package")
+        ):
+            raise ValueError(f"Installation source for {ext_id} {entry['version']} changed; bump the version")
         if "package" in entry:
             verify_release(repo, entry["package"])
-        entries[ext_id] = entry
-    current["extensions"] = sorted(entries.values(), key=lambda entry: entry["id"])
-    with tempfile.TemporaryDirectory(dir=root) as temporary:
-        verified_index = Path(temporary) / INDEX_NAME
-        verified_index.write_text(
-            json.dumps(current, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
-        verified_index.replace(index_path)
+
+    # Lock the directory, whose inode stays put when the index is replaced.
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        current = json.loads(index_path.read_text(encoding="utf-8"))
+        latest = {entry["id"]: entry for entry in current["extensions"]}
+        for path, manifest in manifests.items():
+            if json.loads(path.read_text(encoding="utf-8")) != manifest:
+                raise ValueError(f"Manifest for {manifest['id']} changed during publication; retry")
+        for ext_id in selected:
+            entry = proposed[ext_id]
+            if latest.get(ext_id) != entries.get(ext_id) and latest.get(ext_id) != entry:
+                raise ValueError(f"Published entry for {ext_id} changed during publication; retry")
+            latest[ext_id] = entry
+        current["extensions"] = sorted(latest.values(), key=lambda entry: entry["id"])
+        with tempfile.TemporaryDirectory(dir=root) as temporary:
+            verified_index = Path(temporary) / INDEX_NAME
+            verified_index.write_text(
+                json.dumps(current, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+            verified_index.replace(index_path)
+    finally:
+        os.close(directory)
 
 
 def main():

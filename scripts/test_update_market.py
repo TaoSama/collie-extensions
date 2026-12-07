@@ -1,6 +1,8 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -104,3 +106,78 @@ class UpdateMarketTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing absent"):
             update_market(self.root, self.candidate, "owner/market", ["absent"])
         self.assertEqual(self.index.read_text(encoding="utf-8"), self.prior)
+
+    @patch("update_market.subprocess.check_output")
+    def test_concurrent_publications_preserve_both_extensions(self, release_view):
+        verifying_first, verified_second = Event(), Event()
+
+        def release(args, **kwargs):
+            ext_id = args[3].split("-v")[0]
+            if ext_id == "first":
+                verifying_first.set()
+                if not verified_second.wait(5):
+                    raise TimeoutError("second publication did not finish")
+            return self.release(ext_id)
+
+        release_view.side_effect = release
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(update_market, self.root, self.candidate, "owner/market", ["first"])
+            try:
+                self.assertTrue(verifying_first.wait(5))
+                second = pool.submit(update_market, self.root, self.candidate, "owner/market", ["second"])
+                second.result(timeout=5)
+            finally:
+                verified_second.set()
+            first.result(timeout=5)
+        self.assertEqual(json.loads(self.index.read_text(encoding="utf-8")), json.loads(self.proposed))
+
+    @patch("update_market.verify_release")
+    def test_rejects_changes_while_verifying_release(self, verify):
+        for changed in ("entry", "manifest"):
+            with self.subTest(changed=changed):
+                manifest = self.root / "extensions/first/collie-extension.json"
+                manifest.write_text('{"id":"first","version":"1.0.1"}', encoding="utf-8")
+                self.index.write_text(self.prior, encoding="utf-8")
+                updated = json.loads(self.prior)
+                updated["extensions"][0]["name"] = "Changed"
+                persisted = json.dumps(updated)
+                if changed == "entry":
+                    verify.side_effect = lambda *_: self.index.write_text(persisted, encoding="utf-8")
+                else:
+                    verify.side_effect = lambda *_: manifest.write_text(
+                        '{"id":"first","version":"1.0.2"}', encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "changed during publication"):
+                    update_market(self.root, self.candidate, "owner/market", ["first"])
+                self.assertEqual(self.index.read_text(encoding="utf-8"),
+                                 persisted if changed == "entry" else self.prior)
+
+    @patch("update_market.subprocess.check_output")
+    def test_same_version_preserves_installation_source(self, release_view):
+        original = json.loads(self.proposed)
+        entry = original["extensions"][0]
+        self.index.write_text(self.proposed, encoding="utf-8")
+        candidate = json.loads(self.proposed)
+        package = entry["package"]
+        for source in (
+            {"package": dict(package, sha256="b" * 64)},
+            {"package": dict(package, url="release:other/first.tar.gz")},
+            {"package": dict(package, size=124)},
+            {"path": "extensions/first"},
+        ):
+            with self.subTest(source=source):
+                candidate["extensions"][0] = {"id": "first", "version": entry["version"], **source}
+                self.candidate.write_text(json.dumps(candidate), encoding="utf-8")
+                if "package" in source:
+                    new_package = source["package"]
+                    asset = dict(self.asset("first"), name=new_package["url"].rsplit("/", 1)[1],
+                                 size=new_package["size"], digest="sha256:" + new_package["sha256"])
+                    release_view.return_value = json.dumps({"isDraft": False, "assets": [asset]})
+                with self.assertRaisesRegex(ValueError, "bump the version"):
+                    update_market(self.root, self.candidate, "owner/market", ["first"])
+                self.assertEqual(json.loads(self.index.read_text(encoding="utf-8")), original)
+        release_view.assert_not_called()
+        candidate["extensions"][0] = dict(entry, description="Updated description")
+        self.candidate.write_text(json.dumps(candidate), encoding="utf-8")
+        release_view.return_value = self.release("first")
+        update_market(self.root, self.candidate, "owner/market", ["first"])
+        self.assertEqual(json.loads(self.index.read_text(encoding="utf-8")), candidate)
