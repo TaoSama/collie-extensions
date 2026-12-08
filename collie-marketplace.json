@@ -1,5 +1,5 @@
 {
-  "name": "Collie 扩展市场",
+  "name": "Duomu 扩展市场",
   "extensions": [
     {
       "id": "github",
@@ -27,7 +27,7 @@
       "id": "lark-bot",
       "version": "0.1.12",
       "name": "飞书机器人",
-      "description": "将飞书自建应用机器人接入 Collie，支持私聊、群提及、回复与私聊确认卡。",
+      "description": "将飞书自建应用机器人接入 Duomu，支持私聊、群提及、回复与私聊确认卡。",
       "package": {
         "url": "release:lark-bot-v0.1.12/lark-bot-0.1.12.tar.gz",
         "sha256": "025c0f7dab121bdc3a28360269d07dc0dfab2451d70be874b30a913e84fbae7c",

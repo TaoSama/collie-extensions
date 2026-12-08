@@ -3,3 +3,5 @@
 /extensions/homeassistant/homeassistant
 /extensions/github/github
 CLAUDE.local.md
+__pycache__/
+*.pyc

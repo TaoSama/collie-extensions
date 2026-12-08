@@ -1,4 +1,4 @@
-# Collie 扩展市场
+# Duomu 扩展市场
 
 | 扩展 | 功能 |
 | --- | --- |
@@ -37,9 +37,9 @@ extensions/
 - **从目录安装**。用 `path` 指定扩展包目录相对于仓库根目录的路径，该目录直接包含清单及运行所需的文件。适合脚本或声明式扩展。
 - **从 Release 安装**。把编译产物打成 `.tar.gz` 并上传到同一个仓库的 GitHub Release。压缩包根目录直接放清单和运行文件。索引条目用 `package` 替代 `path`，其中 `url` 写成 `release:<tag>/<文件名>`，`sha256` 是压缩包的 SHA-256，`size` 是字节数。可参照 [本仓的索引](collie-marketplace.json) 和下方的打包流程。
 
-索引和清单中的 `id`、`version` 必须一致。修改已发布的扩展时递增版本。清单字段、运行命令与协议见 [Collie 扩展规范](https://github.com/TaoSama/collie/blob/main/extensions/README.md)。
+索引和清单中的 `id`、`version` 必须一致。修改已发布的扩展时递增版本。清单字段、运行命令与协议见 [Duomu 扩展规范](https://github.com/TaoSama/duomu/blob/main/extensions/README.md)。
 
-推送索引及目录或发布附件后，在 Collie 打开「自动化 → 接入 → 扩展市场 → 添加市场」，填 `owner/name`、分支或标签。私有仓库还需要只授权该仓库、权限为 `Contents: Read-only` 的 GitHub 细粒度个人访问 Token。点「添加或更新」后，市场卡片会列出索引里的扩展。
+推送索引及目录或发布附件后，在 Duomu 打开「自动化 → 接入 → 扩展市场 → 添加市场」，填 `owner/name`、分支或标签。私有仓库还需要只授权该仓库、权限为 `Contents: Read-only` 的 GitHub 细粒度个人访问 Token。点「添加或更新」后，市场卡片会列出索引里的扩展。
 
 ## 开发和本地打包
 
@@ -63,4 +63,4 @@ python3 scripts/package.py --output dist
 
 开发检查可用 `python3 -m unittest discover -s scripts` 运行发版脚本的回归测试。
 
-本地试用时，将压缩包解到运行 Collie 的电脑上的 `COLLIE_HOME/ext/<扩展ID>/pkg/<版本>/`，让清单直接位于该目录内。在 Collie「接入」中打开扩展后参照配置说明进行配对。
+本地试用时，将压缩包解到运行 Duomu 的电脑上的 `COLLIE_HOME/ext/<扩展ID>/pkg/<版本>/`，让清单直接位于该目录内。在 Duomu「接入」中打开扩展后参照配置说明进行配对。
