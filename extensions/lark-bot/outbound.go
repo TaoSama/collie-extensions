@@ -114,7 +114,7 @@ func (b *bot) send(ctx context.Context, req sendRequest) (sendResult, *rpcError)
 		return b.transmit(ctx, a, chat, req, rec, nil, media, nil)
 	}
 	if !rec.Fallback {
-		card, err := renderCard(text, nil, "")
+		card, err := renderMarkdownCardV2(text)
 		if err != nil {
 			return sendResult{}, internalError("无法构建飞书卡片")
 		}

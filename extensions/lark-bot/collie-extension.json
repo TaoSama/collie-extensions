@@ -3,7 +3,7 @@
   "id": "lark-bot",
   "name": "飞书机器人",
   "label": "飞书机器人",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "将飞书自建应用机器人接入 Duomu，支持私聊、群提及、回复与私聊确认卡。",
   "icon": "icon.svg",
   "engines": {"collie_protocol": 1},

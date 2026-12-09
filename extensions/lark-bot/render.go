@@ -45,6 +45,25 @@ type cardElement struct {
 	Actions []button `json:"actions,omitempty"`
 }
 
+func renderMarkdownCardV2(text string) (payload, error) {
+	card := struct {
+		Schema string `json:"schema"`
+		Config struct {
+			UpdateMulti bool   `json:"update_multi"`
+			WidthMode   string `json:"width_mode"`
+		} `json:"config"`
+		Body struct {
+			Elements []cardElement `json:"elements"`
+		} `json:"body"`
+	}{}
+	card.Schema = "2.0"
+	card.Config.UpdateMulti = true
+	card.Config.WidthMode = "fill"
+	card.Body.Elements = []cardElement{{Tag: "markdown", Content: text}}
+	encoded, err := json.Marshal(card)
+	return payload{"interactive", string(encoded)}, err
+}
+
 func renderCard(text string, options []button, footer string) (payload, error) {
 	card := struct {
 		Config struct {

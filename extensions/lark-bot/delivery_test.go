@@ -40,8 +40,14 @@ func TestSendIdempotencyAcrossRestart(t *testing.T) {
 		t.Fatalf("retry sent twice: %+v %v %d", twice, err, len(p.sends))
 	}
 	post := p.sends[0]
+	var card struct {
+		Schema string `json:"schema"`
+	}
+	if err := json.Unmarshal([]byte(post.content), &card); err != nil {
+		t.Fatal(err)
+	}
 	if post.chat != "oc_private" || post.reply != "om_anchor" || post.kind != "interactive" || len(post.uuid) != 48 ||
-		!strings.Contains(post.content, "**完成**") {
+		card.Schema != "2.0" || !strings.Contains(post.content, "**完成**") {
 		t.Fatalf("unexpected Markdown payload: %+v", post)
 	}
 	req.Text = "different"
@@ -143,6 +149,21 @@ func TestExplicitCardRejectionFallsBackToText(t *testing.T) {
 	}
 	if len(p.sends) != 2 || p.sends[0].kind != "interactive" || p.sends[1].kind != "text" || p.sends[1].uuid == p.sends[0].uuid {
 		t.Fatal("platform rejection did not fall back once")
+	}
+	var rejected struct {
+		Schema string `json:"schema"`
+	}
+	if err := json.Unmarshal([]byte(p.sends[0].content), &rejected); err != nil {
+		t.Fatal(err)
+	}
+	var fallback struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(p.sends[1].content), &fallback); err != nil {
+		t.Fatal(err)
+	}
+	if rejected.Schema != "2.0" || fallback.Text != req.Text || p.sends[0].reply != "om_anchor" || p.sends[1].reply != "om_anchor" {
+		t.Fatalf("fallback changed the card version, text, or reply anchor: %+v", p.sends)
 	}
 }
 
