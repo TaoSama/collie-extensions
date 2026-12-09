@@ -59,7 +59,7 @@ func renderDecision(a *session, card cardRecord) (payload, error) {
 		}
 	}
 	if link := decisionLink(card.Decision.URL); link != "" {
-		buttons = append(buttons, button{Tag: "button", Text: displayText{"plain_text", "在 Collie 查看"}, Type: "default", URL: link})
+		buttons = append(buttons, button{Tag: "button", Text: displayText{"plain_text", "在 Duomu 查看"}, Type: "default", URL: link})
 	}
 	return renderCard(card.Text, buttons, footer)
 }
@@ -69,9 +69,9 @@ func decisionLabel(state string) string {
 	case "resolved":
 		return "已处理"
 	case "expired":
-		return "确认已过期，请在 Collie 查看"
+		return "确认已过期，请在 Duomu 查看"
 	case "uncertain":
-		return "结果未确认，请在 Collie 查看"
+		return "结果未确认，请在 Duomu 查看"
 	default:
 		return "正在处理，请稍候"
 	}

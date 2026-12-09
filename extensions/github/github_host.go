@@ -68,15 +68,15 @@ func (h *githubHost) endpoint(ctx context.Context, identity githubIdentity) (git
 	case response := <-reply:
 		if response.Error != nil {
 			if response.Error.Code == "not_ready" {
-				return endpoint, errors.New("请用 --url 为 Collie Hub 配置不带子路径的公网 HTTPS 地址")
+				return endpoint, errors.New("请用 --url 为 Duomu Hub 配置不带子路径的公网 HTTPS 地址")
 			}
-			return endpoint, errors.New("Collie 暂时无法提供 GitHub webhook 地址")
+			return endpoint, errors.New("Duomu 暂时无法提供 GitHub webhook 地址")
 		}
 		fields, _ := response.Result.(map[string]any)
 		endpoint.URL, _ = fields["url"].(string)
 		endpoint.Secret, _ = fields["secret"].(string)
 		if !validGitHubHookURL(endpoint.URL) || endpoint.Secret == "" {
-			return githubHookEndpoint{}, errors.New("Collie 返回了无效的 GitHub webhook 配置")
+			return githubHookEndpoint{}, errors.New("Duomu 返回了无效的 GitHub webhook 配置")
 		}
 		return endpoint, nil
 	}
