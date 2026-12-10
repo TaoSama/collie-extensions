@@ -22,7 +22,7 @@ var atMarkup = regexp.MustCompile(`(?i)<(/?at)([[:space:]>])`)
 // http(s) URL. Card 2.0 parses ![alt](url) as an internal img_key reference
 // and rejects external URLs with error 230099, so those embeds are downgraded
 // to ordinary links before serialization.
-var externalImageRe = regexp.MustCompile(`!\[([^\]]*)\]\(\s*(https?://[^\s)]+)(\s+(?:"[^"]*"|'[^']*'))?\s*\)`)
+var externalImageRe = regexp.MustCompile(`!\[([^\]]*)\]\(\s*((?i:https?)://[^\s)]+)(\s+(?:"[^"]*"|'[^']*'))?\s*\)`)
 
 // Placeholders mask inline code spans during rewriting. NUL bytes never occur
 // in normal Markdown text, so they cannot collide with the surrounding content.
@@ -92,6 +92,13 @@ func neutralizeExternalImages(text string) string {
 		if char, length, rest, ok := fenceMarker(line); ok {
 			switch {
 			case !inFence:
+				// CommonMark: a backtick fence info string must not contain a
+				// backtick; a line like "```code```" is inline code instead, so
+				// it must not lock the scanner into a fence until end of input.
+				if char == '`' && strings.ContainsRune(rest, '`') {
+					lines[i] = neutralizeLine(line)
+					continue
+				}
 				inFence = true
 				fenceChar, fenceLen = char, length
 			case char == fenceChar && length >= fenceLen && strings.TrimSpace(rest) == "":
@@ -179,9 +186,11 @@ func maskInlineCode(line string) (string, []string) {
 			j = k
 		}
 		if closeStart == -1 {
-			// An unmatched backtick run is literal text, not a code span.
-			masked.WriteString(line[openStart:])
-			break
+			// An unmatched backtick run is literal text; keep scanning so a
+			// later valid code span on the same line is still masked.
+			masked.WriteString(line[openStart:openEnd])
+			i = openEnd
+			continue
 		}
 		codes = append(codes, line[openStart:closeEnd])
 		masked.WriteString(inlineCodePlaceholder(len(codes) - 1))

@@ -136,3 +136,40 @@ func TestNeutralizeHandlesUnclosedFenceAndBackticks(t *testing.T) {
 		t.Fatalf("doubled code span changed: %q", got)
 	}
 }
+
+func TestSingleLineBacktickFenceDoesNotLockScanner(t *testing.T) {
+	// CommonMark: a backtick fence info string cannot contain a backtick, so
+	// "```code```" is inline code rather than a fence opener. The next line's
+	// external image must still be downgraded.
+	markdown := "```code```\n![x](https://example.com/x.png)"
+	want := "```code```\n[x](https://example.com/x.png)"
+	if got := renderedMarkdownContent(t, markdown); got != want {
+		t.Fatalf("single-line backtick fence locked the scanner:\n got %q\nwant %q", got, want)
+	}
+
+	// Tilde fences have no info-string backtick restriction, so a backtick in
+	// the info string still opens a fence that protects its contents.
+	tilde := "~~~ `info`\n![x](https://example.com/x.png)\n~~~"
+	if got := renderedMarkdownContent(t, tilde); got != tilde {
+		t.Fatalf("tilde fence with backtick in info string changed:\n got %q\nwant %q", got, tilde)
+	}
+}
+
+func TestUnmatchedBacktickRunKeepsScanningLine(t *testing.T) {
+	// An unmatched doubled backtick run is literal text; the later valid
+	// single-backtick span stays protected while the image outside it is
+	// still downgraded.
+	markdown := "``前缀 `![x](https://example.com/a.png)` 后文 ![y](https://example.com/b.png)"
+	want := "``前缀 `![x](https://example.com/a.png)` 后文 [y](https://example.com/b.png)"
+	if got := renderedMarkdownContent(t, markdown); got != want {
+		t.Fatalf("unmatched backtick run broke later code span handling:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestUppercaseSchemeImageDowngraded(t *testing.T) {
+	markdown := "![A](HTTPS://example.com/a.png) and ![B](HTTP://example.com/b.png)"
+	want := "[A](HTTPS://example.com/a.png) and [B](HTTP://example.com/b.png)"
+	if got := renderedMarkdownContent(t, markdown); got != want {
+		t.Fatalf("uppercase scheme not downgraded:\n got %q\nwant %q", got, want)
+	}
+}
