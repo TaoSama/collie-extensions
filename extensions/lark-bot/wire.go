@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	extensionID = "lark-bot"
-	capDecision = "decision_respond"
-	capMultiBot = "multi_bot"
-	maxFrame    = 64 << 20
+	extensionID       = "lark-bot"
+	capDecision       = "decision_respond"
+	capMultiBot       = "multi_bot"
+	methodInboxRecent = "connector.inbox.recent"
+	maxFrame          = 64 << 20
 )
 
 //go:embed collie-extension.json
@@ -285,6 +286,8 @@ type message struct {
 	ChatKind     string   `json:"chat_kind,omitempty"`
 	ChatAvatar   string   `json:"chat_avatar,omitempty"`
 	Sender       string   `json:"sender,omitempty"`
+	SenderName   string   `json:"sender_name,omitempty"`
+	SenderAvatar string   `json:"sender_avatar,omitempty"`
 	Owner        *bool    `json:"owner,omitempty"`
 	Addressed    bool     `json:"addressed,omitempty"`
 	OtherMention *bool    `json:"other_mention,omitempty"`

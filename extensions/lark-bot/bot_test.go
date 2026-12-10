@@ -81,6 +81,52 @@ type fixturePlatform struct {
 	beforeSend func(context.Context, payload)
 	creator    string
 	creatorErr error
+
+	chatProfiles   map[string]chatProfile
+	profilesByUser map[string]userProfile
+	memberNames    map[string]map[string]string
+	chatProfileErr error
+	userProfileErr error
+	memberNamesErr error
+	chatCalls      []string
+	userCalls      []string
+	userBatchCalls [][]string
+	memberCalls    []string
+}
+
+func (p *fixturePlatform) chatProfile(_ context.Context, chatID string) (chatProfile, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.chatCalls = append(p.chatCalls, chatID)
+	if p.chatProfileErr != nil {
+		return chatProfile{}, p.chatProfileErr
+	}
+	return p.chatProfiles[chatID], nil
+}
+
+func (p *fixturePlatform) userProfiles(_ context.Context, userIDs []string) (map[string]userProfile, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.userBatchCalls = append(p.userBatchCalls, append([]string(nil), userIDs...))
+	p.userCalls = append(p.userCalls, userIDs...)
+	if p.userProfileErr != nil {
+		return nil, p.userProfileErr
+	}
+	profiles := make(map[string]userProfile, len(userIDs))
+	for _, userID := range userIDs {
+		profiles[userID] = p.profilesByUser[userID]
+	}
+	return profiles, nil
+}
+
+func (p *fixturePlatform) chatMemberNames(_ context.Context, chatID string) (map[string]string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.memberCalls = append(p.memberCalls, chatID)
+	if p.memberNamesErr != nil {
+		return nil, p.memberNamesErr
+	}
+	return p.memberNames[chatID], nil
 }
 
 func (p *fixturePlatform) applicationCreator(context.Context) (string, error) {

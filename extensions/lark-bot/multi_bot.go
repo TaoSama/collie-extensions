@@ -231,6 +231,8 @@ func (m *botManager) handle(ctx context.Context, method string, raw json.RawMess
 			return nil, err
 		}
 		return m.send(ctx, m.snapshot(), req)
+	case methodInboxRecent:
+		return m.inboxRecent(ctx, raw)
 	case "connector.login.step":
 		var req loginParams
 		if err := decodeParams(raw, &req); err != nil {

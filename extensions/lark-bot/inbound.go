@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -136,42 +138,24 @@ func (b *bot) onMessage(ep *endpoint, event *larkim.P2MessageReceiveV1) error {
 	if !valid || in.appID != ep.appID || in.ChatKind == "group" && !b.decisions {
 		return nil
 	}
-	var learned bool
+	if strings.HasPrefix(strings.TrimSpace(in.Text), pairPrefix) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if in.ChatKind == "dm" {
+			b.provePairingLocked(ep, in)
+		}
+		return nil
+	}
 	b.mu.Lock()
+	learned := false
 	defer func() {
 		b.mu.Unlock()
 		if learned {
 			b.notify("status")
 		}
 	}()
-	if strings.HasPrefix(strings.TrimSpace(in.Text), pairPrefix) {
-		if in.ChatKind == "dm" {
-			b.provePairingLocked(ep, in)
-		}
-		return nil
-	}
-	a := b.active
-	if a == nil || a.endpoint != ep || in.Sender == a.BotID || in.at.Before(a.PairedAt) {
-		return nil
-	}
-	owner := in.Sender == a.Binding.Owner
-	var firstRoute *ownerRoute
-	if a.RegisteredOwner && a.OwnerChat == "" {
-		if !owner || in.ChatKind != "dm" {
-			return nil
-		}
-		firstRoute = &ownerRoute{Chat: in.chat, Tenant: in.tenant, OwnerTenant: in.senderTenant}
-		updated := *a
-		firstRoute.apply(&updated.credentials)
-		a = &updated
-	}
-	if a.Tenant != in.tenant {
-		return nil
-	}
-	if owner && in.senderTenant != "" && a.OwnerTenant != "" && in.senderTenant != a.OwnerTenant {
-		return nil
-	}
-	if in.ChatKind == "dm" && (!owner || a.OwnerChat != in.chat) {
+	a, owner, firstRoute, ok := gateInbound(b.active, ep, &in)
+	if !ok {
 		return nil
 	}
 	in.ChatID = a.Binding.ID + "/" + in.chat
@@ -203,6 +187,37 @@ func (b *bot) onMessage(ep *endpoint, event *larkim.P2MessageReceiveV1) error {
 	}
 	signal(b.inboxWake)
 	return nil
+}
+
+// gateInbound applies the active-session, endpoint, pairing-time, owner,
+// tenant and DM-route rules. For the first authenticated owner DM it returns
+// a session copy carrying the established route and a firstRoute record.
+func gateInbound(active *session, ep *endpoint, in *incoming) (*session, bool, *ownerRoute, bool) {
+	if active == nil || active.endpoint != ep || in.Sender == active.BotID || in.at.Before(active.PairedAt) {
+		return nil, false, nil, false
+	}
+	owner := in.Sender == active.Binding.Owner
+	eff := active
+	var firstRoute *ownerRoute
+	if active.RegisteredOwner && active.OwnerChat == "" {
+		if !owner || in.ChatKind != "dm" {
+			return nil, false, nil, false
+		}
+		firstRoute = &ownerRoute{Chat: in.chat, Tenant: in.tenant, OwnerTenant: in.senderTenant}
+		updated := *active
+		firstRoute.apply(&updated.credentials)
+		eff = &updated
+	}
+	if eff.Tenant != in.tenant {
+		return nil, false, nil, false
+	}
+	if owner && in.senderTenant != "" && eff.OwnerTenant != "" && in.senderTenant != eff.OwnerTenant {
+		return nil, false, nil, false
+	}
+	if in.ChatKind == "dm" && (!owner || eff.OwnerChat != in.chat) {
+		return nil, false, nil, false
+	}
+	return eff, owner, firstRoute, true
 }
 
 func (b *bot) provePairingLocked(ep *endpoint, in incoming) {
@@ -249,6 +264,120 @@ func (s *store) enqueue(bindingID string, m message, at time.Time, firstRoute *o
 	})
 }
 
+type inboxProfileGroup struct {
+	chatID    string
+	kind      string
+	indexes   []int
+	senderIDs []string
+	needChat  bool
+}
+
+// enrichQueuedMessages runs after the event has been acknowledged and saved.
+// It resolves one chat profile and batches sender profiles per chat, then
+// writes enriched queue records before delivery. Any failure leaves the
+// original message eligible for delivery and retry.
+func (b *bot) enrichQueuedMessages(a *session, queued []entry[inboundRecord]) {
+	if a.endpoint == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, inboundProfileBudget)
+	defer cancel()
+	groups := make(map[string]*inboxProfileGroup)
+	ordered := make([]*inboxProfileGroup, 0)
+	for i := range queued {
+		record := &queued[i].value
+		if record.BindingID != a.Binding.ID {
+			continue
+		}
+		m := &record.Message
+		_, rawChat, ok := splitChatRef(m.ChatID)
+		if !ok {
+			continue
+		}
+		needChat := m.ChatKind == "group" && (m.Chat == "" || m.Chat == "飞书群聊" || m.ChatAvatar == "")
+		needSender := platformID(m.Sender, "ou_") && (m.SenderName == "" || m.SenderAvatar == "")
+		if !needChat && !needSender {
+			continue
+		}
+		group := groups[m.ChatID]
+		if group == nil {
+			group = &inboxProfileGroup{chatID: rawChat, kind: m.ChatKind, needChat: needChat}
+			groups[m.ChatID] = group
+			ordered = append(ordered, group)
+		}
+		group.needChat = group.needChat || needChat
+		group.indexes = append(group.indexes, i)
+		if needSender {
+			group.senderIDs = append(group.senderIDs, m.Sender)
+		}
+	}
+	for _, group := range ordered {
+		if ctx.Err() != nil {
+			return
+		}
+		chat := chatProfile{}
+		if group.needChat {
+			chat = b.profiles.chat(ctx, a.endpoint.api, group.chatID)
+		}
+		profiles := b.profiles.senders(ctx, a.endpoint.api, group.chatID, group.kind == "group", group.senderIDs)
+		updates := make(map[string]message)
+		for _, index := range group.indexes {
+			record := &queued[index].value
+			m := &record.Message
+			changed := false
+			if group.kind == "group" {
+				if (m.Chat == "" || m.Chat == "飞书群聊") && chat.Name != "" {
+					m.Chat = chat.Name
+					changed = true
+				}
+				if m.ChatAvatar == "" && chat.Avatar != "" {
+					m.ChatAvatar = chat.Avatar
+					changed = true
+				}
+			}
+			profile := profiles[m.Sender]
+			if m.SenderName == "" && profile.Name != "" {
+				m.SenderName = profile.Name
+				changed = true
+			}
+			if m.SenderAvatar == "" && profile.Avatar != "" {
+				m.SenderAvatar = profile.Avatar
+				changed = true
+			}
+			if changed {
+				updates[queued[index].key] = *m
+			}
+		}
+		if len(updates) > 0 {
+			if err := b.updateQueuedMessages(a, updates); err != nil && !errors.Is(err, context.Canceled) && a.ctx.Err() == nil {
+				logFailure("无法保存补全后的飞书消息资料")
+			}
+		}
+	}
+}
+
+// updateQueuedMessages commits one chat's profile-only changes in a single
+// Bolt transaction. The binding and message identity guard against an
+// active-session switch while directory requests were in flight.
+func (b *bot) updateQueuedMessages(a *session, updates map[string]message) error {
+	return b.bindingWrite(a, func(tx *bolt.Tx) error {
+		for key, enriched := range updates {
+			record, found, err := readRecord[inboundRecord](tx, bucketInbox, key)
+			if err != nil {
+				return err
+			}
+			if !found || record.BindingID != a.Binding.ID || record.Message.ID != enriched.ID || record.Message.ChatID != enriched.ChatID {
+				continue
+			}
+			record.Message = enriched
+			if err := putRecord(tx, bucketInbox, key, record); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (b *bot) deliverInbox() {
 	a := b.current()
 	if a == nil {
@@ -259,6 +388,7 @@ func (b *bot) deliverInbox() {
 		logFailure("无法读取入站队列")
 		return
 	}
+	b.enrichQueuedMessages(a, queued)
 	for _, entry := range queued {
 		if a.ctx.Err() != nil {
 			return

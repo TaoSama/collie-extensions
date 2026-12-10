@@ -37,6 +37,7 @@ type platformFactory interface {
 }
 
 type platform interface {
+	profileAPI
 	identity(context.Context) (string, error)
 	applicationCreator(context.Context) (string, error)
 	listen(context.Context, func(*larkim.P2MessageReceiveV1) error, func(*callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error), func(bool))
@@ -103,6 +104,7 @@ type bot struct {
 	savedBinding binding
 	store        *store
 	metadata     botMetadata
+	profiles     *profileResolver
 	appID        string
 	createApp    bool
 	signupName   string
@@ -116,7 +118,9 @@ type bot struct {
 
 func newBot(host host, factory platformFactory) *bot {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &bot{host: host, factory: factory, registrar: feishuRegistrar, secretKey: extensionID, ctx: ctx, cancel: cancel, inboxWake: make(chan struct{}, 1), clickWake: make(chan struct{}, 1), pairingWake: make(chan struct{}, 1)}
+	return &bot{host: host, factory: factory, registrar: feishuRegistrar, secretKey: extensionID, ctx: ctx, cancel: cancel,
+		inboxWake: make(chan struct{}, 1), clickWake: make(chan struct{}, 1), pairingWake: make(chan struct{}, 1),
+		profiles: newProfileResolver()}
 }
 
 func (b *bot) close() {
@@ -183,6 +187,12 @@ func (b *bot) handle(ctx context.Context, method string, raw json.RawMessage) (a
 			return nil, err
 		}
 		return b.send(ctx, req)
+	case methodInboxRecent:
+		var req inboxRecentRequest
+		if err := decodeParams(raw, &req); err != nil {
+			return nil, err
+		}
+		return b.inboxRecent(ctx, req)
 	default:
 		return nil, failure("unknown_method", "未知 RPC 方法")
 	}
@@ -325,6 +335,9 @@ func (b *bot) installLocked(creds credentials, ep *endpoint) {
 		}
 	}
 	b.active = &session{credentials: creds, endpoint: ep, ctx: ctx, cancel: cancel}
+	// Credentials and binding ownership change here. Never carry another
+	// application's cached profiles, negatives or contact circuit state over.
+	b.profiles = newProfileResolver()
 	b.savedBinding = creds.Binding
 	b.startError, b.pairingHint = "", ""
 }

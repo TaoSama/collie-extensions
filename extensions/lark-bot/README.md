@@ -19,7 +19,7 @@
 
 机器人能力、事件和回调的投递方式、发布审核及可用范围由飞书应用和租户策略决定。扫码后若私聊和确认卡可以正常使用，可直接使用。若应用允许在开发者后台编辑且功能缺失，请按以下步骤核对。
 
-1. 在应用详情的「添加应用能力」开启机器人。在「权限管理」检查 `im:message:send_as_bot`、`im:message.p2p_msg:readonly` 和 `im:message.group_at_msg:readonly`。附件还需 `im:resource`，读取应用自身信息需 `application:application:self_manage`。
+1. 在应用详情的「添加应用能力」开启机器人。在「权限管理」检查 `im:message:send_as_bot`、`im:message.p2p_msg:readonly` 和 `im:message.group_at_msg:readonly`。附件还需 `im:resource`，读取应用自身信息需 `application:application:self_manage`。显示真实群名/群头像需 `im:chat:read`，显示发送者姓名/头像需 `contact:contact.base:readonly` 与 `contact:user.base:readonly`；缺少通讯录字段权限时，若已另有 `im:chat:readonly` 等群成员读取权限，会改用群成员列表补姓名，头像留空并以首字兜底，不影响收发。
 2. 在「事件与回调」为事件和回调分别选择长连接，添加 `im.message.receive_v1` 与 `card.action.trigger`。Duomu 建立出站长连接，无需提供 Webhook 地址。
 3. 在「版本管理与发布」将可用范围设为实际使用者，个人使用时选本人，再提交版本。若飞书显示待审核，由租户管理员审批。
 
@@ -33,7 +33,7 @@
 
 凭证验证后，用要绑定的账号在机器人私聊发送向导显示的配对消息，再回填同一验证码。验证码十分钟有效。
 
-应用需要开启机器人能力，授予 `im:message.p2p_msg:readonly`、`im:message.group_at_msg:readonly` 和 `im:message:send_as_bot`。私聊发送附件还需要 `im:resource` 或 `im:resource:upload`。将事件 `im.message.receive_v1` 和回调 `card.action.trigger` 分别配置为长连接接收，并发布应用。若后台提示连接尚未就绪，先用登录向导验证凭证，连接建立后再保存订阅。
+应用需要开启机器人能力，授予 `im:message.p2p_msg:readonly`、`im:message.group_at_msg:readonly` 和 `im:message:send_as_bot`。私聊发送附件还需要 `im:resource` 或 `im:resource:upload`。群名/群头像与发送者资料需要 `im:chat:read`、`contact:contact.base:readonly` 和 `contact:user.base:readonly`；这些只读权限缺失时消息照常收发，群名回退为「飞书群聊」、姓名回退为首字。将事件 `im.message.receive_v1` 和回调 `card.action.trigger` 分别配置为长连接接收，并发布应用。若后台提示连接尚未就绪，先用登录向导验证凭证，连接建立后再保存订阅。
 
 每个应用各有一条长连接，凭据、主人、私聊和收发记录独立。启用多机器人后，已接入的应用会出现在列表首项，沿用原来的绑定和会话。接入其他应用时点「新增机器人」。更换主人的绑定通过重新配对确认。私聊只接受绑定主人，群请求还需真实提及机器人，并由宿主检查会话授权和专属 worker。
 

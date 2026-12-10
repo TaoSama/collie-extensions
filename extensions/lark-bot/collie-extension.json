@@ -17,7 +17,7 @@
     "connector": {
       "id": "lark-bot",
       "login": "qr",
-      "capabilities": ["status", "login", "receive", "send", "decision_respond", "bot_profile", "signup_avatar", "multi_bot"]
+      "capabilities": ["status", "login", "receive", "send", "decision_respond", "bot_profile", "signup_avatar", "multi_bot", "inbox_recent"]
     },
     "channel": {
       "format": "markdown",
