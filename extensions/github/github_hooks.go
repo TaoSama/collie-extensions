@@ -217,7 +217,7 @@ func (h *githubHooks) sync(ctx context.Context, client *githubClient, login stri
 		return warning, problem
 	}
 	if h.endpoint == nil {
-		return errors.Join(warning, errors.New("请升级 Collie Hub 以启用 GitHub 仓库 webhook")), problem
+		return errors.Join(warning, errors.New("请升级 Duomu Hub 以启用 GitHub 仓库 webhook")), problem
 	}
 	inventory := slices.AppendSeq(slices.Collect(maps.Keys(desired)), maps.Keys(h.records))
 	slices.Sort(inventory)

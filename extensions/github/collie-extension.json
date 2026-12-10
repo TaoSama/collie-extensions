@@ -2,8 +2,8 @@
   "manifest_version": 1,
   "id": "github",
   "name": "GitHub",
-  "version": "0.1.12",
-  "description": "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态，发表评论或发给 Collie。",
+  "version": "0.1.13",
+  "description": "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态，发表评论或发给 Duomu。",
   "icon": "icon.svg",
   "engines": {"collie_protocol": 1},
   "runtime": {
