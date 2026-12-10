@@ -56,6 +56,7 @@ func (b *bot) inboxRecent(ctx context.Context, req inboxRecentRequest) (inboxRec
 	b.mu.RLock()
 	a := b.active
 	meta := b.metadata
+	resolver := b.profiles
 	b.mu.RUnlock()
 	if a == nil || a.Binding.ID != bindingID {
 		return inboxRecentResult{}, missingBot()
@@ -75,7 +76,7 @@ func (b *bot) inboxRecent(ctx context.Context, req inboxRecentRequest) (inboxRec
 			result.Chat = &inboxChatInfo{Name: name, Avatar: avatar}
 		}
 	default:
-		chat := b.profiles.chat(ctx, api, rawChat)
+		chat := resolver.chat(ctx, api, rawChat)
 		if chat.Name != "" || chat.Avatar != "" {
 			result.Chat = &inboxChatInfo{Name: chat.Name, Avatar: chat.Avatar}
 		}
@@ -91,7 +92,7 @@ func (b *bot) inboxRecent(ctx context.Context, req inboxRecentRequest) (inboxRec
 			senderIDs = append(senderIDs, known.Sender)
 		}
 	}
-	profiles := b.profiles.senders(ctx, api, rawChat, kind != "dm", senderIDs)
+	profiles := resolver.senders(ctx, api, rawChat, kind != "dm", senderIDs)
 	for _, known := range valid {
 		profile := profiles[known.Sender]
 		result.Messages = append(result.Messages, message{

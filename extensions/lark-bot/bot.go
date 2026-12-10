@@ -261,6 +261,12 @@ func (b *bot) current() *session {
 	return b.active
 }
 
+func (b *bot) currentWithProfiles() (*session, *profileResolver) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.active, b.profiles
+}
+
 func (b *bot) status() status {
 	b.mu.RLock()
 	defer b.mu.RUnlock()

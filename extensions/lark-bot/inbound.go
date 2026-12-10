@@ -276,7 +276,7 @@ type inboxProfileGroup struct {
 // It resolves one chat profile and batches sender profiles per chat, then
 // writes enriched queue records before delivery. Any failure leaves the
 // original message eligible for delivery and retry.
-func (b *bot) enrichQueuedMessages(a *session, queued []entry[inboundRecord]) {
+func (b *bot) enrichQueuedMessages(a *session, resolver *profileResolver, queued []entry[inboundRecord]) {
 	if a.endpoint == nil {
 		return
 	}
@@ -317,9 +317,9 @@ func (b *bot) enrichQueuedMessages(a *session, queued []entry[inboundRecord]) {
 		}
 		chat := chatProfile{}
 		if group.needChat {
-			chat = b.profiles.chat(ctx, a.endpoint.api, group.chatID)
+			chat = resolver.chat(ctx, a.endpoint.api, group.chatID)
 		}
-		profiles := b.profiles.senders(ctx, a.endpoint.api, group.chatID, group.kind == "group", group.senderIDs)
+		profiles := resolver.senders(ctx, a.endpoint.api, group.chatID, group.kind == "group", group.senderIDs)
 		updates := make(map[string]message)
 		for _, index := range group.indexes {
 			record := &queued[index].value
@@ -379,7 +379,7 @@ func (b *bot) updateQueuedMessages(a *session, updates map[string]message) error
 }
 
 func (b *bot) deliverInbox() {
-	a := b.current()
+	a, resolver := b.currentWithProfiles()
 	if a == nil {
 		return
 	}
@@ -388,7 +388,7 @@ func (b *bot) deliverInbox() {
 		logFailure("无法读取入站队列")
 		return
 	}
-	b.enrichQueuedMessages(a, queued)
+	b.enrichQueuedMessages(a, resolver, queued)
 	for _, entry := range queued {
 		if a.ctx.Err() != nil {
 			return

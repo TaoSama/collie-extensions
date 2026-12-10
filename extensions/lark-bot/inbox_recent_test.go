@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 )
@@ -192,6 +193,95 @@ func TestInboxRecentBackfillsKnownIdentitiesAndChat(t *testing.T) {
 	}
 	if byID["om_old_2"].SenderName != "成员B" {
 		t.Fatalf("known 2 not enriched: %+v", byID["om_old_2"])
+	}
+}
+
+func newProfileRaceBot(t *testing.T, h *fixtureHost, p *fixturePlatform) (*bot, *session) {
+	t.Helper()
+	b := newBot(h, p)
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.store = store
+	ep := b.createEndpoint("cli_fixture", p)
+	creds := credentials{AppID: "cli_fixture", Binding: binding{ID: "bind"}}
+	b.mu.Lock()
+	b.installLocked(creds, ep)
+	a := b.active
+	b.mu.Unlock()
+	t.Cleanup(b.close)
+	return b, a
+}
+
+func TestInboxRecentConcurrentRebinding(t *testing.T) {
+	p := &fixturePlatform{chatProfiles: map[string]chatProfile{"oc_group": {Name: "并发群"}}}
+	b, a := newProfileRaceBot(t, &fixtureHost{}, p)
+	if err := b.store.put(bucketChats, "bind/oc_group", route{Kind: "group"}); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := make(chan struct{})
+	var writer sync.WaitGroup
+	writer.Add(1)
+	go func() {
+		defer writer.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			b.mu.Lock()
+			b.installLocked(a.credentials, a.endpoint)
+			b.mu.Unlock()
+		}
+	}()
+	defer func() {
+		close(stop)
+		writer.Wait()
+	}()
+
+	for i := 0; i < 100; i++ {
+		if _, rpcErr := b.inboxRecent(context.Background(), inboxRecentRequest{ChatID: "bind/oc_group"}); rpcErr != nil {
+			t.Fatalf("concurrent recent failed: %+v", rpcErr)
+		}
+	}
+}
+
+func TestDeliverInboxConcurrentProfileReplacement(t *testing.T) {
+	h := &fixtureHost{receiveErr: failure("hub_unavailable", "offline")}
+	b, a := newProfileRaceBot(t, h, &fixturePlatform{})
+	msg := message{ID: "om_race", ChatID: "bind/oc_group", Chat: "飞书群聊", ChatKind: "group", Sender: "ou_member", Text: "正文"}
+	if err := b.store.enqueue(a.Binding.ID, msg, time.Now(), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Keep the session alive while replacing the resolver exactly as
+	// installLocked does; cancelling it would short-circuit profile enrichment.
+	stop := make(chan struct{})
+	var writer sync.WaitGroup
+	writer.Add(1)
+	go func() {
+		defer writer.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			b.mu.Lock()
+			b.profiles = newProfileResolver()
+			b.mu.Unlock()
+		}
+	}()
+	defer func() {
+		close(stop)
+		writer.Wait()
+	}()
+
+	for i := 0; i < 100; i++ {
+		b.deliverInbox()
 	}
 }
 
