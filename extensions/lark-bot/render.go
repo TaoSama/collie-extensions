@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -15,6 +17,19 @@ const (
 )
 
 var atMarkup = regexp.MustCompile(`(?i)<(/?at)([[:space:]>])`)
+
+// externalImageRe matches Markdown images whose destination is an absolute
+// http(s) URL. Card 2.0 parses ![alt](url) as an internal img_key reference
+// and rejects external URLs with error 230099, so those embeds are downgraded
+// to ordinary links before serialization.
+var externalImageRe = regexp.MustCompile(`!\[([^\]]*)\]\(\s*(https?://[^\s)]+)(\s+(?:"[^"]*"|'[^']*'))?\s*\)`)
+
+// Placeholders mask inline code spans during rewriting. NUL bytes never occur
+// in normal Markdown text, so they cannot collide with the surrounding content.
+const (
+	inlineCodePlaceholderPrefix = "\x00duomu-inline-code-"
+	inlineCodePlaceholderSuffix = "\x00"
+)
 
 type payload struct {
 	kind    string
@@ -59,9 +74,120 @@ func renderMarkdownCardV2(text string) (payload, error) {
 	card.Schema = "2.0"
 	card.Config.UpdateMulti = true
 	card.Config.WidthMode = "fill"
-	card.Body.Elements = []cardElement{{Tag: "markdown", Content: text}}
+	card.Body.Elements = []cardElement{{Tag: "markdown", Content: neutralizeExternalImages(text)}}
 	encoded, err := json.Marshal(card)
 	return payload{"interactive", string(encoded)}, err
+}
+
+// neutralizeExternalImages rewrites external http(s) image embeds into ordinary
+// links. Fenced code blocks (``` or ~~~) and inline code spans are preserved
+// verbatim; img_key destinations such as img_v3_... do not match the http(s)
+// pattern and are left untouched.
+func neutralizeExternalImages(text string) string {
+	lines := strings.Split(text, "\n")
+	inFence := false
+	var fenceChar byte
+	fenceLen := 0
+	for i, line := range lines {
+		if char, length, rest, ok := fenceMarker(line); ok {
+			switch {
+			case !inFence:
+				inFence = true
+				fenceChar, fenceLen = char, length
+			case char == fenceChar && length >= fenceLen && strings.TrimSpace(rest) == "":
+				inFence = false
+			}
+			continue
+		}
+		if inFence {
+			continue
+		}
+		lines[i] = neutralizeLine(line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// fenceMarker reports whether line opens or closes a fenced code block. The
+// returned rest is the text following the fence run (info string or trailing
+// whitespace).
+func fenceMarker(line string) (char byte, length int, rest string, ok bool) {
+	s := strings.TrimLeft(line, " \t")
+	if s == "" {
+		return 0, 0, "", false
+	}
+	char = s[0]
+	if char != '`' && char != '~' {
+		return 0, 0, "", false
+	}
+	length = 1
+	for length < len(s) && s[length] == char {
+		length++
+	}
+	if length < 3 {
+		return 0, 0, "", false
+	}
+	return char, length, s[length:], true
+}
+
+func neutralizeLine(line string) string {
+	masked, codes := maskInlineCode(line)
+	masked = externalImageRe.ReplaceAllString(masked, `[$1]($2$3)`)
+	for i, code := range codes {
+		masked = strings.ReplaceAll(masked, inlineCodePlaceholder(i), code)
+	}
+	return masked
+}
+
+func inlineCodePlaceholder(index int) string {
+	return inlineCodePlaceholderPrefix + strconv.Itoa(index) + inlineCodePlaceholderSuffix
+}
+
+// maskInlineCode replaces every inline code span with a placeholder and
+// returns the full original spans, delimiters included, in order. Backtick
+// runs are matched by equal length so spans delimited by doubled backticks
+// (which may contain single backticks) are handled correctly.
+func maskInlineCode(line string) (string, []string) {
+	var codes []string
+	var masked strings.Builder
+	for i := 0; i < len(line); {
+		if line[i] != '`' {
+			masked.WriteByte(line[i])
+			i++
+			continue
+		}
+		openStart := i
+		openEnd := i + 1
+		for openEnd < len(line) && line[openEnd] == '`' {
+			openEnd++
+		}
+		runLen := openEnd - openStart
+
+		closeStart, closeEnd := -1, -1
+		for j := openEnd; j < len(line); {
+			if line[j] != '`' {
+				j++
+				continue
+			}
+			k := j + 1
+			for k < len(line) && line[k] == '`' {
+				k++
+			}
+			if k-j == runLen {
+				closeStart, closeEnd = j, k
+				break
+			}
+			j = k
+		}
+		if closeStart == -1 {
+			// An unmatched backtick run is literal text, not a code span.
+			masked.WriteString(line[openStart:])
+			break
+		}
+		codes = append(codes, line[openStart:closeEnd])
+		masked.WriteString(inlineCodePlaceholder(len(codes) - 1))
+		i = closeEnd
+	}
+	return masked.String(), codes
 }
 
 func renderCard(text string, options []button, footer string) (payload, error) {

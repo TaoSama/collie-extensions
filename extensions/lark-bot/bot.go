@@ -194,7 +194,7 @@ func (b *bot) initialize(p initParams) (any, *rpcError) {
 
 func (b *bot) initializeState(p initParams, restore bool) (any, *rpcError) {
 	if p.Protocol != 1 {
-		return nil, failure("wrong_protocol", "需要 Collie 扩展协议 v1")
+		return nil, failure("wrong_protocol", "需要 Duomu 扩展协议 v1")
 	}
 	if p.Extension.ID != extensionID || !filepath.IsAbs(p.Extension.DataDir) {
 		return nil, failure("invalid_params", "扩展标识或数据目录无效")
