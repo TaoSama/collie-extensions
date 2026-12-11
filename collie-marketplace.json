@@ -25,13 +25,13 @@
     },
     {
       "id": "lark-bot",
-      "version": "0.1.15",
+      "version": "0.1.16",
       "name": "飞书机器人",
       "description": "将飞书自建应用机器人接入 Duomu，支持私聊、群提及、回复与私聊确认卡。",
       "package": {
-        "url": "release:lark-bot-v0.1.15/lark-bot-0.1.15.tar.gz",
-        "sha256": "167a02651f51c29facba7dde7661fcde5a81a84736dbc2529a94b3a3aa509231",
-        "size": 6535582
+        "url": "release:lark-bot-v0.1.16/lark-bot-0.1.16.tar.gz",
+        "sha256": "ac02341dbc5d7998b30dbac4b329ee03d6c762fa0ecf2d778183c81e124cfa37",
+        "size": 6539316
       }
     }
   ]
