@@ -350,7 +350,8 @@ func (b *bot) enrichQueuedMessages(a *session, resolver *profileResolver, queued
 		}
 		if len(updates) > 0 {
 			if err := b.updateQueuedMessages(a, updates); err != nil && !errors.Is(err, context.Canceled) && a.ctx.Err() == nil {
-				logFailure("无法保存补全后的飞书消息资料")
+				resolver.logThrottled(group.chatID, "persist",
+					"无法保存补全后的飞书消息资料 chat="+group.chatID+" err="+err.Error())
 			}
 		}
 	}

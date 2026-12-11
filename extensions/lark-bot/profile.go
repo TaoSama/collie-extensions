@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -69,19 +70,24 @@ type profileResolver struct {
 
 	contactBlockedUntil time.Time
 	nextPrune           time.Time
+
+	// profileLogAt throttles sanitized diagnostics per chat and category with
+	// the same negativeTTL window as the negative caches.
+	profileLogAt map[string]time.Time
 }
 
 func newProfileResolver() *profileResolver {
 	return &profileResolver{
-		now:         time.Now,
-		chatTTL:     profilePositiveTTL,
-		userTTL:     profilePositiveTTL,
-		memberTTL:   profileMemberTTL,
-		negativeTTL: profileNegativeTTL,
-		blockTTL:    contactBlockTTL,
-		chats:       make(map[string]profileEntry[chatProfile]),
-		users:       make(map[string]profileEntry[userProfile]),
-		members:     make(map[string]profileEntry[map[string]string]),
+		now:          time.Now,
+		chatTTL:      profilePositiveTTL,
+		userTTL:      profilePositiveTTL,
+		memberTTL:    profileMemberTTL,
+		negativeTTL:  profileNegativeTTL,
+		blockTTL:     contactBlockTTL,
+		chats:        make(map[string]profileEntry[chatProfile]),
+		users:        make(map[string]profileEntry[userProfile]),
+		members:      make(map[string]profileEntry[map[string]string]),
+		profileLogAt: make(map[string]time.Time),
 	}
 }
 
@@ -122,6 +128,55 @@ func (r *profileResolver) pruneLocked() {
 	pruneProfileEntries(r.chats, now)
 	pruneProfileEntries(r.users, now)
 	pruneProfileEntries(r.members, now)
+	for key, at := range r.profileLogAt {
+		if now.Sub(at) >= r.negativeTTL {
+			delete(r.profileLogAt, key)
+		}
+	}
+}
+
+// profileLogKey keeps chat and category independent without a separator that
+// can appear in either identifier.
+func profileLogKey(chatID, category string) string { return chatID + "\x00" + category }
+
+// profileErrorCategory reduces a lookup error to its payload-free class.
+// Real SDK failures are *profileError and carry only reason/status/code.
+func profileErrorCategory(err error) string {
+	var pe *profileError
+	if errors.As(err, &pe) && pe.reason != "" {
+		return pe.reason
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	return "lookup_failed"
+}
+
+// logThrottled emits message at most once per chatID and category inside
+// negativeTTL. The negative caches already suppress repeated lookups; this
+// map additionally covers batches that fan out to many users. It is swept
+// lazily with the caches and starts no goroutine. Callers must pass only
+// sanitized text such as profileError.Error() or a store error.
+func (r *profileResolver) logThrottled(chatID, category, message string) {
+	key := profileLogKey(chatID, category)
+	r.mu.Lock()
+	now := r.clock()
+	if last, ok := r.profileLogAt[key]; ok && now.Sub(last) < r.negativeTTL {
+		r.mu.Unlock()
+		return
+	}
+	r.profileLogAt[key] = now
+	r.mu.Unlock()
+	logFailure(message)
+}
+
+// logProfileFailure records a sanitized profile lookup diagnosis.
+func (r *profileResolver) logProfileFailure(chatID string, err error) {
+	if err == nil {
+		return
+	}
+	r.logThrottled(chatID, profileErrorCategory(err),
+		"飞书资料读取失败 chat="+chatID+" "+err.Error())
 }
 
 func (r *profileResolver) storeChat(chatID string, value chatProfile, usable bool, ttl time.Duration) {
@@ -147,6 +202,10 @@ func (r *profileResolver) chat(ctx context.Context, api profileAPI, chatID strin
 		r.storeChat(chatID, value, true, r.chatTTL)
 		return value
 	}
+	if err == nil {
+		err = profileCallError("empty_profile", 0, nil)
+	}
+	r.logProfileFailure(chatID, err)
 	r.storeChat(chatID, chatProfile{}, false, r.negativeTTL)
 	return chatProfile{}
 }
@@ -234,6 +293,11 @@ func (r *profileResolver) senders(ctx context.Context, api profileAPI, chatID st
 			// A successful response with no names means the tenant stripped the
 			// contact fields. Avoid repeating that empty call for every sender;
 			// the group roster can still supply display names.
+			if err != nil {
+				r.logProfileFailure(chatID, err)
+			} else if !resolvedAny {
+				r.logProfileFailure(chatID, profileCallError("empty_contact_fields", 0, nil))
+			}
 			if isProfilePermissionDenied(err) || err == nil && !resolvedAny {
 				r.blockContacts()
 			}
@@ -275,7 +339,13 @@ func (r *profileResolver) memberNames(ctx context.Context, api profileAPI, chatI
 		return map[string]string{}
 	}
 	names, err := api.chatMemberNames(ctx, chatID)
+	if err != nil {
+		r.logProfileFailure(chatID, err)
+	}
 	if len(names) == 0 {
+		if err == nil {
+			r.logProfileFailure(chatID, profileCallError("empty_member_roster", 0, nil))
+		}
 		r.mu.Lock()
 		r.pruneLocked()
 		r.members[chatID] = profileEntry[map[string]string]{usable: false, expires: r.clock().Add(r.negativeTTL)}
