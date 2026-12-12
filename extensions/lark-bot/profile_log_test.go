@@ -51,6 +51,24 @@ func TestProfileFailureLogThrottledByChatAndCategory(t *testing.T) {
 	}
 }
 
+func TestProfileFailureLogThrottleSeparatesHTTPStatuses(t *testing.T) {
+	logs := captureProfileLogs(t)
+	r, _ := newClockResolver(t, time.Unix(1_700_000_000, 0))
+
+	r.logProfileFailure("oc_a", profileCallError("http_error", http.StatusForbidden, nil))
+	r.logProfileFailure("oc_a", profileCallError("http_error", http.StatusServiceUnavailable, nil))
+
+	out := logs.String()
+	if got := strings.Count(out, "profile lookup failed: http_error"); got != 2 {
+		t.Fatalf("403 and 503 must not share a throttle key: %d lines\n%s", got, out)
+	}
+	for _, want := range []string{"http 403", "http 503"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("HTTP status %q missing from diagnostics: %s", want, out)
+		}
+	}
+}
+
 func TestProfileSenderBatchFailureThrottlesAcrossUsers(t *testing.T) {
 	logs := captureProfileLogs(t)
 	r, _ := newClockResolver(t, time.Unix(1_700_000_000, 0))

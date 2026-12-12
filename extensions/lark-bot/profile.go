@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -141,9 +142,14 @@ func profileLogKey(chatID, category string) string { return chatID + "\x00" + ca
 
 // profileErrorCategory reduces a lookup error to its payload-free class.
 // Real SDK failures are *profileError and carry only reason/status/code.
+// HTTP status stays in the class so distinct failures such as 403 and 503
+// are not suppressed by the same throttle entry.
 func profileErrorCategory(err error) string {
 	var pe *profileError
 	if errors.As(err, &pe) && pe.reason != "" {
+		if pe.reason == "http_error" {
+			return pe.reason + ":" + strconv.Itoa(pe.status)
+		}
 		return pe.reason
 	}
 	if errors.Is(err, context.DeadlineExceeded) {

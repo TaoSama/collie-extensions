@@ -30,6 +30,9 @@ func (e *profileError) Error() string {
 	if e.hasCode {
 		return "profile lookup failed: " + e.reason + " (http " + strconv.Itoa(e.status) + ", code " + strconv.Itoa(e.code) + ")"
 	}
+	if e.status != 0 {
+		return "profile lookup failed: " + e.reason + " (http " + strconv.Itoa(e.status) + ")"
+	}
 	return "profile lookup failed: " + e.reason
 }
 
